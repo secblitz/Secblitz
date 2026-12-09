@@ -114,7 +114,6 @@ pub(super) const ROWS: &[[&str; 2]] = &[
     ["Duplicate selected control: ", "Misura selezionata più volte: "],
     ["Unknown selected control: ", "Misura selezionata sconosciuta: "],
     ["Duplicate active control owner; revert before applying", "Una misura appartiene a più transazioni attive; annulla le modifiche prima di applicarne altre"],
-    ["Selected batch blocked by an owned control conflict or probe failure", "Il gruppo selezionato è bloccato da un conflitto su una misura già registrata o da una verifica non riuscita"],
     ["Incomplete transaction precedes another active transaction", "Una transazione incompleta precede un'altra transazione attiva"],
     ["Duplicate active control owner; journal history is invalid", "Una misura appartiene a più transazioni attive; la cronologia del registro delle modifiche non è valida"],
     ["Unknown settings URI", "URI delle impostazioni sconosciuto"],

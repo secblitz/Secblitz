@@ -649,7 +649,7 @@ fn not_running_notes_for_core_protections_are_only_about_our_own_undoable_change
 }
 
 #[test]
-fn selected_exact_acl_conflict_blocks_entire_mixed_batch() {
+fn selected_exact_acl_conflict_leaves_only_that_control_and_applies_the_rest() {
     let id = "permissions.service.bits";
     let before = acl_snapshot(0x0002_0012, 1);
     let (dir, state, e) = fixture(id, before.clone());
@@ -667,11 +667,14 @@ fn selected_exact_acl_conflict_blocks_entire_mixed_batch() {
     let r = e
         .apply_selected(&[DEFENDER.into(), id.into()], |_| {})
         .unwrap();
-    assert_eq!(r.results[0].status, CheckStatus::Skipped);
+    assert_eq!(r.results[0].status, CheckStatus::Applied);
     assert_eq!(r.results[1].status, CheckStatus::Conflict);
-    assert_eq!(state.borrow().writes.len(), 1);
-    assert_eq!(e.load().unwrap().len(), 1);
-    assert_eq!(e.load().unwrap()[0].entries[0].before, before);
+    assert_eq!(state.borrow().writes.len(), 2);
+    let txs = e.load().unwrap();
+    assert_eq!(txs.len(), 2);
+    assert_eq!(txs[0].entries[0].before, before);
+    assert_eq!(txs[1].entries.len(), 1);
+    assert_eq!(txs[1].entries[0].id, DEFENDER);
 }
 
 #[test]
