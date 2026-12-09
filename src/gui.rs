@@ -672,9 +672,11 @@ impl App {
                 self.update(Message::Fixes(fixes::Msg::FocusUndo)),
             ]),
             Message::CloseRequested(id) => {
-                // A fix, undo, removal or repair must not be cut off halfway.
-                if self.ctx.busy {
-                    Task::none()
+                // A fix, undo, removal or repair must not be cut off halfway,
+                // unless the job broke off and will never finish.
+                if self.ctx.busy && !tasks::broke_off() {
+                    let text = self.ctx.t(STILL_CHANGING);
+                    self.update(Message::Toast(text, Tone::Neutral))
                 } else {
                     iced::window::close(id)
                 }
@@ -1646,6 +1648,8 @@ const WARM_SETTINGS: usize = 2;
 
 const PAGE_MAX_WIDTH: f32 = 960.0;
 const TOAST_SECONDS: u64 = 4;
+const STILL_CHANGING: &str =
+    "Secblitz is still making changes. You can close it when they're done.";
 
 pub fn status_of(report: &Report, score: &Score, now: u64) -> secblitz::status::Status {
     let attention: Vec<String> = app::score::to_check_ids(report)
