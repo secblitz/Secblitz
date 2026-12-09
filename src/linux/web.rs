@@ -224,9 +224,15 @@ fn read_json<T: serde::de::DeserializeOwned>(
 }
 
 fn load_config(sys: &dyn Sys) -> Config {
-    read_json::<Config>(sys, &config_path(), config::MAX_CONFIG)
-        .map(Config::sanitized)
-        .unwrap_or_default()
+    read_config(sys).unwrap_or_default()
+}
+
+/// Like `config::read_config`: only a missing file means everything off.
+fn read_config(sys: &dyn Sys) -> Result<Config> {
+    match sys.read(&config_path())? {
+        Some(bytes) => config::parse_config(&bytes),
+        None => Ok(Config::default()),
+    }
 }
 
 fn load_status(sys: &dyn Sys) -> Option<Status> {
@@ -475,7 +481,7 @@ pub fn apply(sys: &dyn Sys, new: Config, now: impl Fn() -> u64) -> Result<()> {
 }
 
 fn rewrite(sys: &dyn Sys, edit: impl FnOnce(Config) -> Result<Config>, now: u64) -> Result<()> {
-    let edited = edit(load_config(sys))?;
+    let edited = edit(read_config(sys)?)?;
     let edited = edited.without_expired(now).unwrap_or(edited);
     save_config(sys, &edited)?;
     settle(sys);

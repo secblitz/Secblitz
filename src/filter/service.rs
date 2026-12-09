@@ -367,8 +367,12 @@ pub fn serve_with(
                 Err(e) => port_in_use = e == BindError::PortInUse,
             }
         }
-        if config_timer.due() {
-            let fresh = config::load_config(&paths.config);
+        // A file that cannot be read for a moment (an antivirus scan) or is damaged keeps the last good settings.
+        let fresh = config_timer
+            .due()
+            .then(|| config::read_config(&paths.config).ok())
+            .flatten();
+        if let Some(fresh) = fresh {
             {
                 let before = shared.config.read().unwrap_or_else(PoisonError::into_inner);
                 lists_wanted |= (fresh.adult && !before.adult)

@@ -328,10 +328,34 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Missing, oversize or unreadable files mean everything off.
 pub fn load_config(path: &Path) -> Config {
-    read_capped(path, MAX_CONFIG)
-        .and_then(|b| serde_json::from_slice::<Config>(&b).ok())
-        .map(Config::sanitized)
-        .unwrap_or_default()
+    read_config(path).unwrap_or_default()
+}
+
+/// The saved settings, or everything off when there is no file. A file that is there but cannot be read or used is an
+/// error, so a passing read failure is never taken for "everything off".
+pub fn read_config(path: &Path) -> Result<Config> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("Cannot open {}", path.display()));
+        }
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("Cannot read {}", path.display()))?;
+    parse_config(&bytes)
+}
+
+pub fn parse_config(bytes: &[u8]) -> Result<Config> {
+    ensure!(
+        bytes.len() as u64 <= MAX_CONFIG,
+        "The web protection settings file is too large"
+    );
+    let config: Config =
+        serde_json::from_slice(bytes).context("The web protection settings file is damaged")?;
+    Ok(config.sanitized())
 }
 
 pub const ALLOWED_TOO_LONG: &str =
@@ -681,6 +705,20 @@ mod tests {
         assert!(old.ads && old.dangerous && old.paused_until.is_none());
         assert!(!old.adult && !old.gambling && !old.safe_search && !old.private_lookups);
         assert!(old.paused_boot.is_none() && old.allow.is_empty());
+    }
+
+    #[test]
+    fn only_a_missing_file_reads_as_everything_off() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        assert_eq!(read_config(&p).unwrap(), Config::default());
+        fs::write(&p, b"{\"ads\":tru").unwrap();
+        assert!(read_config(&p).is_err());
+        assert_eq!(load_config(&p), Config::default());
+        fs::write(&p, vec![b' '; MAX_CONFIG as usize + 1]).unwrap();
+        assert!(read_config(&p).is_err());
+        fs::create_dir(d.path().join("folder.json")).unwrap();
+        assert!(read_config(&d.path().join("folder.json")).is_err());
     }
 
     #[test]

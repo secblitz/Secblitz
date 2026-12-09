@@ -469,6 +469,15 @@ fn a_site_is_allowed_and_let_through_once_and_taken_back_in_the_saved_settings()
 }
 
 #[test]
+fn a_damaged_settings_file_is_never_replaced_by_everything_off() {
+    let sys = computer();
+    sys.file(CONFIG, b"{\"ads\":tru");
+    assert!(allow_site(&sys, "example.com", NOW).is_err());
+    assert!(pause_web(&sys, PauseFor::Hour, NOW).is_err());
+    assert_eq!(file(&sys, CONFIG).unwrap(), "{\"ads\":tru");
+}
+
+#[test]
 fn a_name_that_is_not_a_website_is_refused_before_anything_is_saved() {
     let sys = computer();
     put(&sys, config_path(), &on());
