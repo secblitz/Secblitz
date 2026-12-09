@@ -1085,19 +1085,20 @@ fn recover_installation(root: &Path, path: &Path) -> Result<Option<UpdateOutcome
     else {
         return Ok(None);
     };
+    // An unrecorded exit is settled only when no setup process (the staged
+    // installer or the Inno copy it extracts into this folder) is alive.
+    let setup_gone = attempt.phase == InstallPhase::Exited || !busy(path, root)?;
     // Keep the attempt on a publication failure. A crash between status and
     // this atomic reset simply repeats independent health checks on the retry.
     finish_attempt(
         &attempt,
+        setup_gone,
         |a| validate_installed_health(path, root, &a.version, a.health, &a.before),
-        |version| {
-            record(
-                root,
-                UpdateOutcome::Installed {
-                    version: version.into(),
-                },
-            )
+        |a| {
+            validate_installed_version(path, root, &a.before.version)?;
+            installation_health(path, root, &a.before.version).map(drop)
         },
+        |outcome| record(root, outcome),
         || write_attempt(root, None),
     )
     .map(Some)
@@ -1159,6 +1160,7 @@ fn scan_busy(path: &Path, root: &Path) -> Result<(bool, Vec<u32>)> {
         if name.eq_ignore_ascii_case("secblitz.exe")
             || name.eq_ignore_ascii_case("update-installer.exe")
             || name.eq_ignore_ascii_case("update-worker.exe")
+            || name.eq_ignore_ascii_case("update-installer.tmp")
         {
             candidates.push(entry.pid);
         }
@@ -1203,8 +1205,15 @@ fn scan_busy(path: &Path, root: &Path) -> Result<(bool, Vec<u32>)> {
         unsafe {
             CloseHandle(h);
         }
+        // Inno Setup runs its real work from a copy it extracts into TEMP,
+        // which the staged installer receives as this folder.
+        let extracted = image
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|folder| same(folder, root));
         if same(&image, &root.join("update-installer.exe"))
             || same(&image, &root.join("update-worker.exe"))
+            || extracted
         {
             return Ok((true, trays));
         }
@@ -1490,13 +1499,14 @@ pub(super) fn install_staged() -> Result<UpdateOutcome> {
         // Keep both locks and the verified payload pin until the installer exits.
         // Killing it, or timing out and releasing locks while it is still running,
         // can leave a partial installation or permit overlapping installers.
-        ensure!(
-            child.0.wait()?.code() == Some(0),
-            "Installer failed; completion unconfirmed"
-        );
+        // A failed exit stays Started: recovery then settles it only once no
+        // setup process from this folder is left running.
+        let exited = child.0.wait()?.code() == Some(0);
         drop(executable);
-        attempt.phase = InstallPhase::Exited;
-        write_attempt(&root, Some(&attempt))?;
+        if exited {
+            attempt.phase = InstallPhase::Exited;
+            write_attempt(&root, Some(&attempt))?;
+        }
         let outcome = recover_installation(&root, &path)?
             .context("Missing completed installation attempt")?;
         clean_leftovers(&root, true);
@@ -1583,7 +1593,7 @@ mod tests {
     }
     #[test]
     #[ignore = "requires elevated Windows runner; protected state only, no installer launched"]
-    fn uncertain_installation_blocks_before_health_and_failed_reset_retains_intent() {
+    fn unproven_installation_keeps_its_attempt_and_failed_reset_retains_intent() {
         let (root, _pins) = update_root().unwrap();
         let test_root = root.join(format!("attempt-test-{}", uuid::Uuid::new_v4()));
         let pin = protected_update_directory(&test_root).unwrap();
@@ -1591,8 +1601,7 @@ mod tests {
         write_attempt(&test_root, Some(&attempt)).unwrap();
         let path = test_root.join("install-attempt.json");
         let original = fs::read(&path).unwrap();
-        let error = recover_installation(&test_root, &test_root.join("missing.exe")).unwrap_err();
-        assert!(error.to_string().contains("completion is unconfirmed"));
+        assert!(recover_installation(&test_root, &test_root.join("missing.exe")).is_err());
         assert_eq!(fs::read(&path).unwrap(), original);
         let held = open(&path, false, true).unwrap();
         assert!(write_attempt(&test_root, None).is_err());

@@ -190,16 +190,33 @@ pub(crate) fn inspect_engine_lock(held: &std::fs::File) -> Result<LockedEngineRo
     windows::inspect_engine_lock(held)
 }
 
+const SETUP_FAILED: &str = "Setup did not finish; the installed version was kept";
+
+/// A setup that is no longer running (it exited, or nothing from the update folder is still alive) resolves only into
+/// one of two proven states: the new version healthy, or the previous version still installed and working. Anything
+/// else keeps the attempt and the interlock, and the next check tries again.
 fn finish_attempt(
     attempt: &InstallAttempt,
+    setup_gone: bool,
     validate: impl FnOnce(&InstallAttempt) -> Result<()>,
-    publish: impl FnOnce(&str) -> Result<UpdateOutcome>,
+    unchanged: impl FnOnce(&InstallAttempt) -> Result<()>,
+    publish: impl FnOnce(UpdateOutcome) -> Result<UpdateOutcome>,
     clear: impl FnOnce() -> Result<()>,
 ) -> Result<UpdateOutcome> {
-    ensure!(attempt.phase == InstallPhase::Exited,
+    ensure!(attempt.phase == InstallPhase::Exited || setup_gone,
         "Previous installer completion is unconfirmed; retained install-attempt.json requires review");
-    validate(attempt)?;
-    let outcome = publish(&attempt.version)?;
+    let outcome = match validate(attempt) {
+        Ok(()) => UpdateOutcome::Installed {
+            version: attempt.version.clone(),
+        },
+        Err(error) => {
+            unchanged(attempt).map_err(|_| error)?;
+            UpdateOutcome::Failed {
+                reason: SETUP_FAILED.into(),
+            }
+        }
+    };
+    let outcome = publish(outcome)?;
     clear()?;
     Ok(outcome)
 }
