@@ -492,6 +492,11 @@ pub fn visible_recent(snapshot: &Snapshot) -> Vec<&RecentItem> {
         .collect()
 }
 
+/// Allowing these for good is worth a second look. Ads and trackers are only a nuisance.
+fn confirms_allow(kind: Kind) -> bool {
+    !matches!(kind, Kind::Ads | Kind::Tracking)
+}
+
 /// The kinds a person may want to open for a moment. Ads and trackers are blocked all the time and are not worth a prompt.
 fn lets_through_once(kind: Kind) -> bool {
     matches!(kind, Kind::Dangerous | Kind::Scam | Kind::Popups)
@@ -1719,8 +1724,9 @@ fn recent_rows<'a>(state: &'a State, ctx: &'a Ctx, snapshot: &Snapshot) -> Vec<E
         .iter()
         .map(|item| {
             let dangerous = item.kind == Kind::Dangerous;
+            let confirm = confirms_allow(item.kind);
             let name = item.name.clone();
-            let msg = if dangerous {
+            let msg = if confirm {
                 Msg::AskAllow(name.clone())
             } else {
                 Msg::Allow(name.clone())
@@ -1743,22 +1749,29 @@ fn recent_rows<'a>(state: &'a State, ctx: &'a Ctx, snapshot: &Snapshot) -> Vec<E
                 ),
                 None,
             );
-            if dangerous && state.confirm.as_deref() == Some(name.as_str()) {
+            if confirm && state.confirm.as_deref() == Some(name.as_str()) {
+                let (warning, button, kind) = if dangerous {
+                    (
+                        "This site was blocked because it may be dangerous. Only allow it if you are sure it is safe.",
+                        "Allow anyway",
+                        ButtonKind::Danger,
+                    )
+                } else {
+                    (
+                        "This site stays allowed until you remove it from the allowed sites.",
+                        "Allow",
+                        ButtonKind::Primary,
+                    )
+                };
                 column![
                     head,
                     widgets::under_row(vec![
-                        widgets::inline_notice(
-                            p,
-                            Tone::Warn,
-                            ctx.t(
-                                "This site was blocked because it may be dangerous. Only allow it if you are sure it is safe.",
-                            ),
-                        ),
+                        widgets::inline_notice(p, Tone::Warn, ctx.t(warning)),
                         row![
                             widgets::action(
                                 p,
-                                ButtonKind::Danger,
-                                ctx.t("Allow anyway"),
+                                kind,
+                                ctx.t(button),
                                 None,
                                 enabled.then_some(wrap(Msg::Allow(name))),
                             ),
@@ -2371,6 +2384,24 @@ mod tests {
         let t1 = t0 + Duration::from_secs(4);
         note_look(&mut state, &snapshot(config(false), None, true), t1);
         assert_eq!(state.look, Some((Guard::Off, t1)));
+    }
+
+    #[test]
+    fn allowing_anything_but_ads_and_trackers_for_good_asks_first() {
+        let asks: Vec<Kind> = Kind::ALL
+            .into_iter()
+            .filter(|k| confirms_allow(*k))
+            .collect();
+        assert_eq!(
+            asks,
+            [
+                Kind::Dangerous,
+                Kind::Adult,
+                Kind::Gambling,
+                Kind::Scam,
+                Kind::Popups
+            ]
+        );
     }
 
     #[test]
