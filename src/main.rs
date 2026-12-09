@@ -713,6 +713,37 @@ fn first_word(args: &[std::ffi::OsString]) -> Option<&str> {
     None
 }
 
+/// A command or a request for help or the version, as opposed to a plain start of the window.
+#[cfg(any(windows, test))]
+fn terminal_command(args: &[std::ffi::OsString]) -> bool {
+    first_word(args).is_some()
+        || args
+            .iter()
+            .skip(1)
+            .any(|a| matches!(a.to_str(), Some("--help" | "-h" | "--version" | "-V")))
+}
+
+/// Windows gives a windowed program no console, so a command typed in a terminal would print
+/// nothing. Join the terminal it was typed in, unless the output already goes to a pipe or a file.
+/// A plain start never joins: closing that terminal would then close Secblitz too.
+#[cfg(windows)]
+fn attach_terminal() {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    // SAFETY: plain Win32 calls with no pointers.
+    unsafe {
+        let unset = |which| {
+            let handle = GetStdHandle(which);
+            handle.is_null() || handle == INVALID_HANDLE_VALUE
+        };
+        if unset(STD_OUTPUT_HANDLE) && unset(STD_ERROR_HANDLE) {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn flag_value<'a>(args: &'a [std::ffi::OsString], flag: &str) -> Option<&'a str> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -813,6 +844,10 @@ fn main() {
     let lang = selected_language(&args);
     if let Some(code) = dispatch_gui(&args, lang) {
         std::process::exit(code);
+    }
+    #[cfg(windows)]
+    if terminal_command(&args) {
+        attach_terminal();
     }
     let json_requested = args.iter().any(|a| a == "--json");
     let mut update = false;
@@ -1393,6 +1428,27 @@ mod tests {
 
     fn os(words: &[&str]) -> Vec<std::ffi::OsString> {
         words.iter().map(Into::into).collect()
+    }
+
+    #[test]
+    fn only_commands_help_and_version_join_the_terminal() {
+        for words in [
+            &["secblitz", "update", "status"][..],
+            &["secblitz", "--lang", "fr", "update", "check"],
+            &["secblitz", "--help"],
+            &["secblitz", "-V"],
+            &["secblitz", "uninstall-revert", "--json"],
+        ] {
+            assert!(terminal_command(&os(words)), "{words:?}");
+        }
+        for words in [
+            &["secblitz"][..],
+            &["secblitz", "--lang", "de"],
+            &["secblitz", "--open", "web"],
+            &["secblitz", "--open=web"],
+        ] {
+            assert!(!terminal_command(&os(words)), "{words:?}");
+        }
     }
 
     #[test]
