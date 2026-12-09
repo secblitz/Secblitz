@@ -31,7 +31,11 @@ fn command(lang: Lang) -> Command {
                 .value_name("en|es|fr|de|pt|it")
                 .hide_possible_values(true)
                 .value_parser(["en", "es", "fr", "de", "pt", "it"])
-                .help(text(lang.t("Language (default: Windows display language)"))),
+                .help(text(lang.t(if cfg!(target_os = "linux") {
+                    "Language (default: your system's language)"
+                } else {
+                    "Language (default: Windows display language)"
+                }))),
         )
         .arg(
             Arg::new("open")
@@ -70,16 +74,19 @@ fn command(lang: Lang) -> Command {
                 .subcommand(sub("status", "Show the latest update status"))
                 .subcommand(Command::new("health").hide(true))
                 .subcommand(Command::new("install-staged").hide(true)),
-        )
-        .subcommand(
-            sub("service", "Manage the optional service")
-                .subcommand_required(true)
-                .subcommand(sub("install", "Install the service"))
-                .subcommand(sub("start", "Start the optional monitoring service"))
-                .subcommand(sub("uninstall", "Uninstall the service"))
-                .subcommand(sub("status", "Query service status"))
-                .subcommand(sub("run", "Run the service dispatcher")),
-        )
+        );
+    // Linux runs its background check as a systemd timer, not as this service.
+    #[cfg(not(target_os = "linux"))]
+    let cmd = cmd.subcommand(
+        sub("service", "Manage the optional service")
+            .subcommand_required(true)
+            .subcommand(sub("install", "Install the service"))
+            .subcommand(sub("start", "Start the optional monitoring service"))
+            .subcommand(sub("uninstall", "Uninstall the service"))
+            .subcommand(sub("status", "Query service status"))
+            .subcommand(sub("run", "Run the service dispatcher")),
+    );
+    let cmd = cmd
         .subcommand(
             Command::new("uninstall-revert")
                 .hide(true)
@@ -273,7 +280,11 @@ fn execute(matches: &ArgMatches, lang: Lang) -> Result<i32> {
         .subcommand_matches("service")
         .and_then(ArgMatches::subcommand_name)
     else {
-        return launcher::run(lang, matches.get_one::<String>("open").map(String::as_str));
+        let open = matches.get_one::<String>("open").map(String::as_str);
+        #[cfg(windows)]
+        return launcher::run(lang, open);
+        #[cfg(not(windows))]
+        return Ok(open_window(lang, None, open, None));
     };
     if service_action == "run" {
         service::run()?;
@@ -515,10 +526,20 @@ impl UpdateReport {
         {
             return "No update information yet.";
         }
+        let linux = cfg!(target_os = "linux");
         match self.outcome() {
             UpdateOutcome::NotConfigured => "Updates aren't available for this installation.",
             UpdateOutcome::UpToDate => "Secblitz is up to date.",
             UpdateOutcome::NotPublished => "No update has been published for your computer yet.",
+            UpdateOutcome::DeferredBusy if linux => {
+                "Secblitz is already looking for updates. Try again in a moment."
+            }
+            UpdateOutcome::WorkerStarted { .. } if linux => {
+                "Secblitz is installing the update. It is ready the next time you open it."
+            }
+            UpdateOutcome::Available { .. } if linux => {
+                "A new version is ready. Open Secblitz to see how to install it."
+            }
             UpdateOutcome::DeferredBusy => "We'll try updating when Secblitz is closed.",
             UpdateOutcome::DeferredRollout { .. } => {
                 "This update is not yet offered to this device."
@@ -564,21 +585,22 @@ fn execute_update(matches: &ArgMatches, lang: Lang, action: UpdateCommand) -> Re
         && io::stdout().is_terminal()
         && io::stderr().is_terminal();
     let json = matches.get_flag("json");
+    // On Linux root reads the update folder itself and anyone else asks the helper,
+    // so the command never needs a second, elevated copy of itself.
+    #[cfg(target_os = "linux")]
+    let elevated = || Ok(true);
+    #[cfg(not(target_os = "linux"))]
+    let elevated = platform::is_elevated;
     let result = run_update_request(
         action,
         interactive,
         json,
-        platform::is_elevated,
+        elevated,
         || {
             eprintln!("{}", lang.t("Requesting administrator access"));
             elevate_and_wait(&elevated_args(matches, lang))
         },
-        |action| match action {
-            UpdateCommand::Check => updater::check_and_stage().map(UpdateReport::Outcome),
-            UpdateCommand::Status => updater::status().map(UpdateReport::Status),
-            UpdateCommand::InstallStaged => updater::install_staged().map(UpdateReport::Outcome),
-            UpdateCommand::Health => unreachable!(),
-        },
+        run_update,
     );
     write_update_result(
         result,
@@ -589,6 +611,33 @@ fn execute_update(matches: &ArgMatches, lang: Lang, action: UpdateCommand) -> Re
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
     )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_update(action: UpdateCommand) -> Result<UpdateReport> {
+    match action {
+        UpdateCommand::Check => updater::check_and_stage().map(UpdateReport::Outcome),
+        UpdateCommand::Status => updater::status().map(UpdateReport::Status),
+        UpdateCommand::InstallStaged => updater::install_staged().map(UpdateReport::Outcome),
+        UpdateCommand::Health => unreachable!(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_update(action: UpdateCommand) -> Result<UpdateReport> {
+    use secblitz::linux::cmd::RealSys;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let root = unsafe { libc::geteuid() } == 0;
+    Ok(match (action, root) {
+        (UpdateCommand::Check, true) => UpdateReport::Outcome(updater::linux::check(&RealSys)?),
+        (UpdateCommand::Check, false) => {
+            UpdateReport::Outcome(app::settings::check_update()?.result)
+        }
+        (UpdateCommand::Status, true) => UpdateReport::Status(updater::linux::status(&RealSys)?),
+        (UpdateCommand::Status, false) => UpdateReport::Status(app::settings::update_status()?),
+        (UpdateCommand::InstallStaged, _) => UpdateReport::Outcome(updater::install_staged()?),
+        (UpdateCommand::Health, _) => unreachable!(),
+    })
 }
 
 fn write_health(health: updater::UpdateHealth, out: &mut impl Write) -> Result<i32> {
@@ -630,7 +679,15 @@ fn write_update_result(
                     writeln!(err, "{reason}")?;
                 }
             } else {
-                writeln!(err, "{}", lang.t("Run update status --details from an administrator terminal for more information."))?;
+                writeln!(
+                    err,
+                    "{}",
+                    lang.t(if cfg!(target_os = "linux") {
+                        "Run update status --details for more information."
+                    } else {
+                        "Run update status --details from an administrator terminal for more information."
+                    })
+                )?;
             }
         }
     }
@@ -657,17 +714,39 @@ fn first_word(args: &[std::ffi::OsString]) -> Option<&str> {
 }
 
 fn flag_value<'a>(args: &'a [std::ffi::OsString], flag: &str) -> Option<&'a str> {
-    let at = args.iter().position(|a| a == flag)?;
-    args.get(at + 1)?.to_str()
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == flag {
+            return args.next()?.to_str();
+        }
+        let joined = arg.to_str().and_then(|a| a.strip_prefix(flag));
+        if let Some(value) = joined.and_then(|rest| rest.strip_prefix('=')) {
+            return Some(value);
+        }
+    }
+    None
 }
 
 fn run_gui(args: &[std::ffi::OsString], lang: Lang) -> i32 {
+    let broker = flag_value(args, "--broker")
+        .filter(|id| broker::valid_id(id))
+        .map(str::to_owned);
+    open_window(
+        lang,
+        broker,
+        flag_value(args, "--open"),
+        flag_value(args, "--self-test"),
+    )
+}
+
+fn open_window(
+    lang: Lang,
+    broker: Option<String>,
+    open: Option<&str>,
+    self_test: Option<&str>,
+) -> i32 {
     let result = (|| -> Result<i32> {
-        let broker = flag_value(args, "--broker")
-            .filter(|id| broker::valid_id(id))
-            .map(str::to_owned);
-        let open = flag_value(args, "--open");
-        let start = flag_value(args, "--self-test")
+        let start = self_test
             .and_then(gui::Page::parse)
             .or_else(|| open.map(gui::Page::open_target))
             .map(|page| page.on(secblitz::os::Os::CURRENT));
@@ -1300,6 +1379,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn service_start_is_explicit_and_canonical() {
         let matches = command(Lang::En)
@@ -1362,6 +1442,13 @@ mod tests {
         );
         let args = os(&["secblitz", "gui", "--broker", "abc", "--open", "tools"]);
         assert_eq!(flag_value(&args, "--open"), Some("tools"));
+        let joined = os(&["secblitz", "gui", "--open=web", "--opener", "x"]);
+        assert_eq!(flag_value(&joined, "--open"), Some("web"));
+        assert_eq!(flag_value(&os(&["secblitz", "--opener=x"]), "--open"), None);
+        assert_eq!(
+            first_word(&os(&["secblitz", "--open=web", "gui"])),
+            Some("gui")
+        );
         for (word, page) in [
             ("protection", gui::Page::Fixes),
             ("web", gui::Page::Web),
@@ -1436,10 +1523,13 @@ mod tests {
             let m = command(Lang::En).try_get_matches_from(words).unwrap();
             assert_eq!(uninstall_command(&m), Some(expected));
         }
-        let m = command(Lang::En)
-            .try_get_matches_from(["secblitz", "service", "start"])
-            .unwrap();
-        assert_eq!(uninstall_command(&m), None);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let m = command(Lang::En)
+                .try_get_matches_from(["secblitz", "service", "start"])
+                .unwrap();
+            assert_eq!(uninstall_command(&m), None);
+        }
         let m = command(Lang::En)
             .try_get_matches_from(["secblitz"])
             .unwrap();

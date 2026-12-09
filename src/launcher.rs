@@ -165,16 +165,9 @@ fn gui_args(id: &str, lang: Lang, open: Option<&str>) -> Vec<String> {
     args
 }
 
+#[cfg(windows)]
 pub fn run(lang: Lang, open: Option<&str>) -> anyhow::Result<i32> {
-    #[cfg(windows)]
-    {
-        imp::run(lang, open)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (lang, open);
-        anyhow::bail!("Secblitz requires Windows")
-    }
+    imp::run(lang, open)
 }
 
 pub fn elevate_and_wait(args: &[String]) -> anyhow::Result<i32> {
