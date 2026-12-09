@@ -99,7 +99,7 @@ fn show(args: WarnArgs, browser: Browser, lang: Lang) -> anyhow::Result<()> {
         Panel::update,
         Panel::view,
     )
-    .title(|_: &Panel| PANEL_TITLE.to_owned())
+    .title(|panel: &Panel| panel.lang.t(PANEL_TITLE))
     .theme(|panel: &Panel| panel.palette.theme())
     .subscription(Panel::subscription)
     .window_size(size)
@@ -798,7 +798,9 @@ mod tests {
 
     #[test]
     fn the_panel_window_is_not_titled_like_the_app() {
-        assert_ne!(PANEL_TITLE, "Secblitz");
+        for lang in [Lang::En, Lang::Es, Lang::Fr, Lang::De, Lang::Pt, Lang::It] {
+            assert_ne!(lang.t(PANEL_TITLE), "Secblitz");
+        }
     }
 
     #[test]
