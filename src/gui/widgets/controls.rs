@@ -680,15 +680,12 @@ impl Widget<Message, Theme, Renderer> for Segmented<'_> {
     fn mouse_interaction(
         &self,
         _: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
+        _: Layout<'_>,
+        _: mouse::Cursor,
         _: &Rectangle,
         _: &Renderer,
     ) -> mouse::Interaction {
-        match self.hit(layout, cursor) {
-            Some(i) if i != self.selected => mouse::Interaction::Pointer,
-            _ => mouse::Interaction::Idle,
-        }
+        mouse::Interaction::Idle
     }
     fn draw(
         &self,
@@ -964,16 +961,12 @@ impl Widget<Message, Theme, Renderer> for Switch<'_> {
     fn mouse_interaction(
         &self,
         _: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
+        _: Layout<'_>,
+        _: mouse::Cursor,
         _: &Rectangle,
         _: &Renderer,
     ) -> mouse::Interaction {
-        if self.on_toggle.is_some() && cursor.is_over(layout.bounds()) {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::Idle
-        }
+        mouse::Interaction::Idle
     }
     fn draw(
         &self,
