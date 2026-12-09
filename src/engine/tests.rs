@@ -378,6 +378,10 @@ fn readiness_refresh_blocks_only_confirmed_storage_conditions_and_never_undo() {
             journal_volume: volume(0, false),
             ..Default::default()
         },
+        Readiness {
+            journal_volume: volume(crate::model::JOURNAL_SPACE - 1, false),
+            ..Default::default()
+        },
     ] {
         let (_dir, state, mut e) = fixture(DEFENDER, json!(true));
         let audit = e.audit().unwrap();
@@ -400,6 +404,10 @@ fn readiness_refresh_blocks_only_confirmed_storage_conditions_and_never_undo() {
     }
     for readiness in [
         Readiness::default(),
+        Readiness {
+            journal_volume: volume(crate::model::JOURNAL_SPACE, false),
+            ..Default::default()
+        },
         Readiness {
             system_volume: volume(0, false),
             journal_volume: volume(1u64 << 40, false),
