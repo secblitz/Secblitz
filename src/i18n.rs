@@ -66,8 +66,36 @@ impl Lang {
         }
         #[cfg(not(windows))]
         {
-            Self::En
+            Self::from_locale(|name| std::env::var(name).ok())
         }
+    }
+    /// The language gettext would pick: `LANGUAGE` first unless the locale is plain C, then `LC_ALL`, `LC_MESSAGES`
+    /// and `LANG`.
+    #[cfg(any(not(windows), test))]
+    fn from_locale(var: impl Fn(&str) -> Option<String>) -> Self {
+        let set = |name: &str| var(name).filter(|v| !v.is_empty());
+        let locale = set("LC_ALL")
+            .or_else(|| set("LC_MESSAGES"))
+            .or_else(|| set("LANG"));
+        let plain_c = locale
+            .as_deref()
+            .is_some_and(|l| l == "C" || l == "POSIX" || l.starts_with("C."));
+        if plain_c {
+            return Self::En;
+        }
+        let language = set("LANGUAGE").unwrap_or_default();
+        language
+            .split(':')
+            .map(str::to_owned)
+            .chain(locale)
+            .find_map(|wanted| {
+                let code = wanted
+                    .split(['_', '.', '@', '-'])
+                    .next()?
+                    .to_ascii_lowercase();
+                Self::parse(&code)
+            })
+            .unwrap_or(Self::En)
     }
     #[cfg(any(windows, test))]
     fn from_windows_language(id: u16) -> Self {
@@ -517,6 +545,40 @@ mod tests {
             assert_eq!(Lang::from_windows_language(id), Lang::It);
         }
         assert_eq!(Lang::from_windows_language(0x0411), Lang::En);
+    }
+
+    #[test]
+    fn linux_locale_settings_pick_the_language_gettext_would() {
+        let with = |pairs: &[(&str, &str)]| {
+            let pairs: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            Lang::from_locale(move |name| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone())
+            })
+        };
+        assert_eq!(with(&[("LANG", "pt_BR.UTF-8")]), Lang::Pt);
+        assert_eq!(with(&[("LANG", "de_DE@euro")]), Lang::De);
+        assert_eq!(
+            with(&[("LANG", "fr_FR.UTF-8"), ("LC_MESSAGES", "it_IT.UTF-8")]),
+            Lang::It
+        );
+        assert_eq!(
+            with(&[("LANG", "fr_FR.UTF-8"), ("LC_ALL", "es_ES.UTF-8")]),
+            Lang::Es
+        );
+        assert_eq!(
+            with(&[("LANG", "de_DE.UTF-8"), ("LANGUAGE", "nl:fr:en")]),
+            Lang::Fr
+        );
+        assert_eq!(with(&[("LANG", "de_DE.UTF-8"), ("LANGUAGE", "")]), Lang::De);
+        assert_eq!(with(&[("LANG", "C.UTF-8"), ("LANGUAGE", "fr")]), Lang::En);
+        assert_eq!(with(&[("LANG", "ja_JP.UTF-8")]), Lang::En);
+        assert_eq!(with(&[]), Lang::En);
     }
 
     #[test]
