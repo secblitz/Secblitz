@@ -179,7 +179,8 @@ pub struct State {
     confirm_once: Option<String>,
     site: String,
     site_problem: Option<SiteProblem>,
-    all_recent: bool,
+    all_recent_sites: bool,
+    all_recent_blocks: bool,
     days: Vec<(u64, u64)>,
     chart: Cache,
 }
@@ -205,7 +206,8 @@ pub enum Msg {
     Unallow(String),
     SiteInput(String),
     AddSite,
-    MoreRecent,
+    MoreRecentSites,
+    MoreRecentBlocks,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -452,7 +454,7 @@ pub fn check_new_site(raw: &str, allowed: &[String]) -> Result<String, SiteProbl
         return Err(SiteProblem::Empty);
     }
     let name = config::normalized_site(&site_from_input(raw)).ok_or(SiteProblem::NotAName)?;
-    if allowed.contains(&name) {
+    if is_allowed(&name, allowed) {
         return Err(SiteProblem::Already);
     }
     if allowed.len() >= MAX_ALLOWED {
@@ -728,6 +730,8 @@ pub fn escape(state: &mut State) {
     state.confirm = None;
     state.confirm_once = None;
     state.pause_choices = false;
+    state.all_recent_sites = false;
+    state.all_recent_blocks = false;
 }
 
 /// Whether two readings would draw the same page, whatever the clock says.
@@ -936,8 +940,12 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
                 }
             }
         }
-        Msg::MoreRecent => {
-            state.all_recent = true;
+        Msg::MoreRecentSites => {
+            state.all_recent_sites = true;
+            Task::none()
+        }
+        Msg::MoreRecentBlocks => {
+            state.all_recent_blocks = true;
             Task::none()
         }
     }
@@ -986,9 +994,20 @@ fn windows_failure_text(raw: &str) -> &'static str {
         "requires windows",
     ]) {
         "Web protection isn't available on this computer."
-    } else if has(&["marked for deletion", "already exists", "1072", "1073"]) {
+    } else if has(&[
+        "marked for deletion",
+        "service already exists",
+        "os error 1072",
+        "os error 1073",
+    ]) {
         "Windows is still tidying up the old web protection. Restart your computer, then try again."
-    } else if has(&["untrusted", "unexpected", "writable", "owner"]) {
+    } else if has(&[
+        "untrusted",
+        "unexpected web protection",
+        "unexpected service",
+        "writable folder",
+        "binary is writable",
+    ]) {
         "Secblitz couldn't safely set up web protection on this computer. Install the latest Secblitz and try again."
     } else {
         "We couldn't change web protection. Please try again. If it keeps happening, restart your computer."
@@ -1695,7 +1714,7 @@ fn recent_rows<'a>(state: &'a State, ctx: &'a Ctx, snapshot: &Snapshot) -> Vec<E
             .padding([0.0, theme::S4])
             .into()];
     }
-    let shown = widgets::limited(&items, RECENT_SHOWN, state.all_recent);
+    let shown = widgets::limited(&items, RECENT_SHOWN, state.all_recent_sites);
     let mut rows: Vec<El<'a>> = shown
         .iter()
         .map(|item| {
@@ -1766,7 +1785,7 @@ fn recent_rows<'a>(state: &'a State, ctx: &'a Ctx, snapshot: &Snapshot) -> Vec<E
         rows.push(widgets::show_more_button(
             p,
             ctx.t("Show more"),
-            wrap(Msg::MoreRecent),
+            wrap(Msg::MoreRecentSites),
         ));
     }
     rows
@@ -1779,7 +1798,7 @@ fn recent_blocks_group<'a>(state: &'a State, ctx: &'a Ctx, snapshot: &Snapshot) 
         return None;
     }
     let enabled = controls_enabled(Some(snapshot), state.busy.is_some());
-    let shown = widgets::limited(&items, RECENT_SHOWN, state.all_recent);
+    let shown = widgets::limited(&items, RECENT_SHOWN, state.all_recent_blocks);
     let mut rows: Vec<El<'a>> = shown
         .iter()
         .map(|item| {
@@ -1850,7 +1869,7 @@ fn recent_blocks_group<'a>(state: &'a State, ctx: &'a Ctx, snapshot: &Snapshot) 
         rows.push(widgets::show_more_button(
             p,
             ctx.t("Show more"),
-            wrap(Msg::MoreRecent),
+            wrap(Msg::MoreRecentBlocks),
         ));
     }
     Some(widgets::group(
@@ -2369,6 +2388,16 @@ mod tests {
             windows_failure_text("The service is marked for deletion (1072)")
                 .contains("Restart your computer")
         );
+        let unsafe_folder = windows_failure_text("Unexpected web protection folder owner");
+        assert!(unsafe_folder.contains("Install the latest Secblitz"));
+        for unrelated in [
+            "Cannot read config.json: unexpected end of file",
+            "The file owner is busy",
+        ] {
+            assert!(
+                windows_failure_text(unrelated).starts_with("We couldn't change web protection.")
+            );
+        }
         let raw = "os error 87: weird HRESULT 0x80070057 in scm.rs";
         let general = windows_failure_text(raw);
         assert!(general.starts_with("We couldn't change web protection."));
@@ -2530,6 +2559,10 @@ mod tests {
         );
         assert_eq!(
             check_new_site("EXAMPLE.com.", &allowed),
+            Err(SiteProblem::Already)
+        );
+        assert_eq!(
+            check_new_site("shop.example.com", &allowed),
             Err(SiteProblem::Already)
         );
         let full: Vec<String> = (0..MAX_ALLOWED)
