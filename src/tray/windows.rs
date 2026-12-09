@@ -545,8 +545,11 @@ fn menu(hwnd: HWND, lang: Lang) -> usize {
 
 fn menu_choice(hwnd: HWND, chosen: usize) {
     match chosen {
-        ID_OPEN | ID_CHECK => {
+        ID_OPEN => {
             with_tray(|t| open_app(t, None));
+        }
+        ID_CHECK => {
+            with_tray(|t| open_app(t, Some(crate::launcher::OPEN_CHECK)));
         }
         ID_QUIT => unsafe {
             DestroyWindow(hwnd);

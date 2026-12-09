@@ -2456,6 +2456,7 @@ mod tests {
             lang: Lang::En,
             broker: None,
             start: None,
+            check: false,
         });
         app.ctx
     }

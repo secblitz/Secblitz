@@ -289,6 +289,7 @@ mod tests {
             lang: crate::i18n::Lang::En,
             broker: None,
             start: None,
+            check: false,
         });
         let mut ctx = app.ctx;
         ctx.helper = Helper::Ready;

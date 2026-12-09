@@ -3030,6 +3030,7 @@ mod tests {
                         lang,
                         broker: None,
                         start: None,
+                        check: false,
                     });
                     app.page = Page::Web;
                     app.enter_t = 1.0;

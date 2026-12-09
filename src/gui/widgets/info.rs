@@ -327,6 +327,7 @@ mod tests {
             lang: crate::i18n::Lang::En,
             broker: None,
             start: None,
+            check: false,
         });
         let sheet = InfoSheet::new("x")
             .text("a", "One. Two.")

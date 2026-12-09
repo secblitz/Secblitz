@@ -1656,6 +1656,7 @@ mod tests {
             lang: crate::i18n::Lang::En,
             broker: None,
             start: None,
+            check: false,
         });
         let mut state = State::default();
         let _ = update(&mut state, Msg::Point("plan:a".into()), &mut app.ctx);

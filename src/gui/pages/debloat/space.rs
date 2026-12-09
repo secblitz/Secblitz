@@ -1107,6 +1107,7 @@ mod tests {
             lang: crate::i18n::Lang::En,
             broker: None,
             start: None,
+            check: false,
         });
         app.ctx
     }

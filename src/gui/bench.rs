@@ -44,6 +44,7 @@ fn app() -> App {
         lang: Lang::En,
         broker: None,
         start: None,
+        check: false,
     });
     // Whether the what's new note opens depends on this PC's earlier use of Secblitz.
     app.whats_new = false;

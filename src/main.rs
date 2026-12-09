@@ -798,6 +798,7 @@ fn open_window(
             lang,
             broker,
             start,
+            check: open.is_some_and(|page| page.eq_ignore_ascii_case(launcher::OPEN_CHECK)),
         })?;
         Ok(0)
     })();

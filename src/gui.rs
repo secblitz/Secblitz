@@ -37,6 +37,7 @@ pub struct Options {
     pub lang: Lang,
     pub broker: Option<String>,
     pub start: Option<Page>,
+    pub check: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -489,7 +490,7 @@ impl App {
             cfg!(test) || used_before,
             prefs.welcome_seen,
             has_history,
-            report.is_some(),
+            report.is_some() && !options.check,
         );
         let ctx = Ctx {
             lang,
@@ -809,6 +810,12 @@ impl App {
                 });
                 if page.is_empty() {
                     show
+                } else if page.eq_ignore_ascii_case(crate::launcher::OPEN_CHECK) {
+                    Task::batch([
+                        show,
+                        self.update(Message::Navigate(Page::Home)),
+                        self.update(Message::CheckIfAgreed),
+                    ])
                 } else {
                     Task::batch([
                         show,

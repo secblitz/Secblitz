@@ -222,7 +222,9 @@ pub fn allow_site_once(site: &str, lang: Lang) -> AllowOnce {
     }
 }
 
-const OPEN_PAGES: [&str; 4] = ["protection", "web", "tools", "history"];
+/// Opens the window on the home page and starts a check, as the tray's "Check now" asks.
+pub const OPEN_CHECK: &str = "check";
+const OPEN_PAGES: [&str; 5] = ["protection", "web", "tools", "history", OPEN_CHECK];
 
 pub fn open_page(value: &str) -> Option<&'static str> {
     OPEN_PAGES
@@ -1552,7 +1554,7 @@ mod tests {
 
     #[test]
     fn open_names_only_known_pages() {
-        for page in ["protection", "web", "tools", "history"] {
+        for page in ["protection", "web", "tools", "history", "check"] {
             assert_eq!(open_page(page), Some(page));
         }
         assert_eq!(open_page("Protection"), Some("protection"));

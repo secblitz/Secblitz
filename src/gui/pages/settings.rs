@@ -1176,6 +1176,7 @@ mod tests {
             lang: Lang::En,
             broker: None,
             start: None,
+            check: false,
         });
         let mut ctx = app.ctx;
         let mut state = State {
