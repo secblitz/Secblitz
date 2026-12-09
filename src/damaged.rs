@@ -14,15 +14,7 @@ pub fn keep(path: &Path, take: bool) {
         return;
     };
     let result = if take {
-        std::fs::remove_file(&kept)
-            .or_else(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    Ok(())
-                } else {
-                    Err(e)
-                }
-            })
-            .and_then(|()| std::fs::rename(path, &kept))
+        std::fs::rename(path, &kept)
     } else if matches!((std::fs::read(path), std::fs::read(&kept)), (Ok(a), Ok(b)) if a == b) {
         return;
     } else {
