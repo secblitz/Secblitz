@@ -58,8 +58,8 @@ const SETTING_CHANGED: &str =
 const SETTING_MACHINE_NOT_POSSIBLE: &str = "{title}: this could not be put back, so it was left as it is. Restart your computer and try again. If it still does not work, you can leave it as it is.";
 const SETTING_NOT_POSSIBLE: &str = "{title}: this could not be put back, so it was left as it is. You can change it yourself in Windows Settings.";
 pub(crate) const SETTING_NOT_POSSIBLE_LINUX: &str = "{title}: this could not be put back, so it was left as it is. You can change it yourself in your computer's settings.";
-const APP_FAILED: &str =
-    "{name} could not be brought back. Try again later, or get it again from the Microsoft Store.";
+/// Only apps the Microsoft Store does not offer end up here: the others get `APP_NEEDS_STORE`.
+const APP_FAILED: &str = "{name} could not be brought back, and it is not in the Microsoft Store. Keep Secblitz, restart your computer and try again.";
 const APP_NEEDS_STORE: &str =
     "{name} could not be brought back. You can get it again from the Microsoft Store.";
 const SUGGESTED_OLDER: &str =
