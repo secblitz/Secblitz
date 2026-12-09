@@ -130,6 +130,52 @@ mod tests {
     }
 
     #[test]
+    fn every_id_is_explained_in_one_place_only() {
+        let sources = [
+            include_str!("explain/core.rs"),
+            include_str!("explain/access.rs"),
+            include_str!("explain/network.rs"),
+            include_str!("explain/system.rs"),
+            include_str!("explain/user.rs"),
+            include_str!("explain/space.rs"),
+            include_str!("explain/web.rs"),
+            include_str!("explain/detect.rs"),
+            include_str!("explain/linux.rs"),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        let mut twice = Vec::new();
+        for line in sources.iter().flat_map(|s| s.lines()) {
+            let Some(rest) = line.trim_start().strip_prefix('"') else {
+                continue;
+            };
+            let Some((id, tail)) = rest.split_once('"') else {
+                continue;
+            };
+            if tail.trim_start().starts_with("=>") && !seen.insert(id) {
+                twice.push(id);
+            }
+        }
+        assert!(seen.len() > 100, "id scan looks broken: {}", seen.len());
+        assert!(twice.is_empty(), "explained more than once: {twice:?}");
+    }
+
+    #[test]
+    fn a_fix_secblitz_makes_is_not_explained_as_a_job_by_hand() {
+        for id in [
+            "defender.exclusions_risky",
+            "ps.v2_engine",
+            "smartscreen.apps",
+            "update.paused",
+        ] {
+            assert!(crate::hardening::spec(id).is_some(), "{id}");
+            let change = for_check(id).expect(id).change;
+            for by_hand in ["Open Windows", "in Windows Features", "Remove it in"] {
+                assert!(!change.contains(by_hand), "{id}: {change}");
+            }
+        }
+    }
+
+    #[test]
     fn unknown_ids_have_no_explanation() {
         assert!(for_check("no.such.check").is_none());
         assert!(for_check("").is_none());
