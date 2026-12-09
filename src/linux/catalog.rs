@@ -411,7 +411,7 @@ const SPECS: &[LinuxSpec] = &[
     LinuxSpec {
         id: "linux.location",
         scope: Scope::Person,
-        ask: false,
+        ask: true,
         reboot: false,
         keys: &[flag("enabled", true)],
     },
@@ -813,6 +813,7 @@ mod tests {
             "linux.bluetooth_autostart",
             "linux.browser_search_suggestions",
             "linux.browser_encrypted_dns",
+            "linux.location",
         ];
         for s in specs() {
             let want = if person.contains(&s.id) {

@@ -36,6 +36,7 @@ pub fn extra_section(id: &str) -> Option<&'static str> {
             | "linux.announce_name"
             | "linux.browser_search_suggestions"
             | "linux.browser_encrypted_dns"
+            | "linux.location"
     ) {
         return Some("Privacy extras");
     }
