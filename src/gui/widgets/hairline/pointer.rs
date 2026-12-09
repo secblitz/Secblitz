@@ -5,7 +5,7 @@ use crate::gui::theme::{self, Palette};
 use iced::advanced::text::{self as adv_text, Paragraph as _};
 use iced::widget::canvas::{Event, Frame, Path, Text};
 use iced::widget::text::{LineHeight, Shaping, Wrapping};
-use iced::{mouse, touch, Pixels, Point, Rectangle, Renderer, Size, Vector};
+use iced::{mouse, touch, window, Pixels, Point, Rectangle, Renderer, Size, Vector};
 
 pub const CLICK_SLOP: f32 = 4.0;
 
@@ -79,18 +79,14 @@ impl Pointer {
                 self.inside = false;
                 g
             }
-            Event::Touch(touch::Event::FingerLost { .. }) => {
-                let was = self.pressed || self.inside;
-                self.pressed = false;
-                self.inside = false;
-                was.then_some(Gesture::Hover)
+            Event::Touch(touch::Event::FingerLost { .. })
+            | Event::Mouse(mouse::Event::CursorLeft) => {
+                let ended = self.cancel();
+                let was = std::mem::take(&mut self.inside);
+                ended.or(was.then_some(Gesture::Hover))
             }
-            Event::Mouse(mouse::Event::CursorLeft) => {
-                let was = self.inside || self.pressed;
-                self.inside = false;
-                self.pressed = false;
-                was.then_some(Gesture::Hover)
-            }
+            // The release may never arrive once another window has the pointer.
+            Event::Window(window::Event::Unfocused) => self.cancel(),
             _ => None,
         }
     }
@@ -118,6 +114,17 @@ impl Pointer {
         self.drag = Vector::ZERO;
         self.was_click = false;
         Gesture::Press(at)
+    }
+
+    fn cancel(&mut self) -> Option<Gesture> {
+        if !std::mem::take(&mut self.pressed) {
+            return None;
+        }
+        self.was_click = false;
+        Some(Gesture::Release {
+            at: self.at,
+            click: false,
+        })
     }
 
     fn released(&mut self, inside: bool) -> Option<Gesture> {
@@ -213,7 +220,7 @@ impl<Id: Copy + PartialEq> Hotspots<Id> {
                     let dx = (at.x - centre.x - o.x).abs();
                     let dy = (at.y - centre.y - o.y).abs();
                     if dx < w / 2.0 && dy < h / 2.0 {
-                        dy
+                        dx.hypot(dy)
                     } else {
                         continue;
                     }
@@ -477,6 +484,55 @@ mod tests {
         let edge = Point::new(20.0 + o.x, 20.0 - 13.5);
         assert_eq!(spots.hit(edge, &tilt), Some(1));
         assert_eq!(spots.hit(edge, &still), None);
+    }
+
+    #[test]
+    fn a_drag_ends_when_the_pointer_leaves_or_the_window_loses_focus() {
+        let s = stage();
+        let unfocused = Event::Window(window::Event::Unfocused);
+        for end in [unfocused.clone(), Event::Mouse(mouse::Event::CursorLeft)] {
+            let mut p = Pointer::default();
+            p.handle(&DOWN, B, at(110.0, 110.0), &s);
+            p.handle(&mv(130.0, 110.0), B, at(130.0, 110.0), &s);
+            assert_eq!(
+                p.handle(&end, B, at(130.0, 110.0), &s),
+                Some(Gesture::Release {
+                    at: Point::new(60.0, 50.0),
+                    click: false
+                })
+            );
+            assert!(!p.pressed && !p.was_click);
+            assert_eq!(p.handle(&UP, B, at(130.0, 110.0), &s), None);
+        }
+        let mut p = Pointer::default();
+        p.handle(&mv(110.0, 110.0), B, at(110.0, 110.0), &s);
+        assert_eq!(p.handle(&unfocused, B, at(110.0, 110.0), &s), None);
+        assert!(p.inside);
+        assert_eq!(
+            p.handle(
+                &Event::Mouse(mouse::Event::CursorLeft),
+                B,
+                at(500.0, 500.0),
+                &s
+            ),
+            Some(Gesture::Hover)
+        );
+        assert!(!p.inside);
+    }
+
+    #[test]
+    fn a_wide_spot_does_not_win_over_a_part_nearer_the_pointer() {
+        let still = Parallax::off();
+        let spots = Hotspots::new()
+            .rect(1, Point::new(50.0, 50.0), 80.0, 18.0, Layer::Mid)
+            .circle(2, Point::new(84.0, 54.0), 10.0, Layer::Front);
+        assert_eq!(spots.hit(Point::new(86.0, 51.0), &still), Some(2));
+        assert_eq!(spots.hit(Point::new(52.0, 51.0), &still), Some(1));
+        let rows = Hotspots::new()
+            .rect(1, Point::new(50.0, 40.0), 80.0, 20.0, Layer::Fixed)
+            .rect(2, Point::new(50.0, 55.0), 80.0, 20.0, Layer::Fixed);
+        assert_eq!(rows.hit(Point::new(85.0, 46.0), &still), Some(1));
+        assert_eq!(rows.hit(Point::new(85.0, 49.0), &still), Some(2));
     }
 
     #[test]
