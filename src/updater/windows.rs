@@ -1295,14 +1295,19 @@ pub(super) fn check_and_stage() -> Result<UpdateOutcome> {
             .build()?;
         let deadline = Instant::now() + Duration::from_secs(120);
         let authorization = select_delivery(&client, &root, &origin)?;
-        let raw = fetch_manifest(
+        let raw = match fetch_manifest(
             &client,
             origin.join(if authorization.is_some() {
                 arch::CANDIDATE_FEED
             } else {
                 arch::STABLE_FEED
             })?,
-        )?;
+        ) {
+            Err(e) if authorization.is_none() && feed_missing(&e) => {
+                return record(&root, UpdateOutcome::NotPublished);
+            }
+            other => other?,
+        };
         let m = match authorization.as_ref() {
             Some(a) => delivery::candidate(&raw, a, now()?)?,
             None => verify(&raw, &key()?, now()?)?,

@@ -385,6 +385,9 @@ impl std::fmt::Display for FeedMissing {
     }
 }
 impl std::error::Error for FeedMissing {}
+fn feed_missing(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<FeedMissing>().is_some()
+}
 fn fetch_manifest(client: &reqwest::blocking::Client, url: reqwest::Url) -> Result<Vec<u8>> {
     let response = client.get(url).send()?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {

@@ -64,10 +64,6 @@ fn feed_for(family: Family) -> Option<&'static str> {
     }
 }
 
-fn feed_missing(error: &anyhow::Error) -> bool {
-    error.downcast_ref::<FeedMissing>().is_some()
-}
-
 fn is_root() -> bool {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() == 0 }
