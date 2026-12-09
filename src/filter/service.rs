@@ -313,16 +313,9 @@ pub fn serve_with(
     let _ = fs::create_dir_all(&paths.lists);
     let paths = Arc::new(paths);
     let mut network = adapters::upstream_servers();
-    let mut config = config::load_config(&paths.config);
-    // Fast Startup keeps uptime counting, so a service start is the end of "until restart".
-    if let Some(ended) = config.after_service_start() {
-        if config::save_config(&paths.config, &ended).is_ok() {
-            config = ended;
-        }
-    }
     let shared = Arc::new(Shared::new(
         Filter::empty(),
-        config,
+        config::load_config(&paths.config),
         upstream_addrs(&network),
     ));
     shared.set_local_suffixes(adapters::dns_suffixes());
@@ -830,34 +823,6 @@ mod tests {
         handle.join().unwrap();
         let stats = config::load_stats(&stats_path).unwrap();
         assert_eq!(stats.days[0].blocked, [4, 0, 0, 0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn starting_the_service_ends_a_pause_until_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = paths(dir.path());
-        let paused = config::Config {
-            ads: true,
-            paused_boot: Some(config::boot_time(server::unix_now())),
-            ..config::Config::default()
-        };
-        config::save_config(&p.config, &paused).unwrap();
-        let (config_path, status_path) = (p.config.clone(), p.status.clone());
-        let port = free_port();
-        let addrs = vec![SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)];
-        let stop = Arc::new(AtomicBool::new(false));
-        let handle = {
-            let stop = Arc::clone(&stop);
-            thread::spawn(move || serve(p, &addrs, false, &stop).unwrap())
-        };
-        wait_for("a listening status", || {
-            load_status(&status_path).filter(|s| s.listening)
-        });
-        let saved = config::load_config(&config_path);
-        assert_eq!(saved.paused_boot, None);
-        assert!(saved.ads);
-        stop.store(true, Ordering::Release);
-        handle.join().unwrap();
     }
 
     #[test]
