@@ -2,6 +2,7 @@
 use iced::futures::channel::{mpsc, oneshot};
 use iced::futures::{Future, Stream};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 static BROKE_OFF: AtomicBool = AtomicBool::new(false);
 
@@ -50,6 +51,21 @@ pub fn blocking_stream<T: Send + 'static>(
     rx
 }
 
+/// `make()` every `every` until whoever listens has gone.
+pub fn ticks<T: Send + 'static>(
+    every: Duration,
+    make: impl Fn() -> T + Send + 'static,
+) -> impl Stream<Item = T> + Send + 'static {
+    let (tx, rx) = mpsc::unbounded();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(every);
+        if tx.unbounded_send(make()).is_err() {
+            break;
+        }
+    });
+    rx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,5 +82,19 @@ mod tests {
         );
         assert_eq!(items, [1]);
         assert!(broke_off());
+    }
+
+    #[test]
+    fn ticks_stop_once_nobody_listens() {
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let stream = ticks(Duration::from_millis(1), move || done_tx.clone());
+        let first = iced::futures::executor::block_on(stream.take(1).collect::<Vec<_>>());
+        assert_eq!(first.len(), 1);
+        drop(first);
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_secs(5)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+            "the thread holding the sender must end"
+        );
     }
 }

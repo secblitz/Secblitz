@@ -133,17 +133,11 @@ fn window_settings(size: iced::Size) -> iced::window::Settings {
 }
 
 fn ticks() -> impl iced::futures::Stream<Item = Message> {
-    super::blocking_stream(|emit| loop {
-        std::thread::sleep(FOLLOW_EVERY);
-        emit(Message::Follow(Instant::now()));
-    })
+    super::ticks(FOLLOW_EVERY, || Message::Follow(Instant::now()))
 }
 
 fn spin() -> impl iced::futures::Stream<Item = Message> {
-    super::blocking_stream(|emit| loop {
-        std::thread::sleep(SPIN_EVERY);
-        emit(Message::Frame);
-    })
+    super::ticks(SPIN_EVERY, || Message::Frame)
 }
 
 /// The address bar, unlike a title, cannot be set by the page.

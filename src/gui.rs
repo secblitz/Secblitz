@@ -29,7 +29,7 @@ use theme::{Palette, Tone};
 
 use persist::{forget_check, persist, Cache};
 pub use persist::{save_prefs, wait_persisted};
-pub use tasks::{blocking, blocking_stream};
+pub use tasks::{blocking, blocking_stream, ticks};
 use window::{match_title_bar, window_icon};
 
 #[derive(Debug, Clone)]
