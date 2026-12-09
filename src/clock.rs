@@ -46,7 +46,48 @@ pub fn local_seconds(t: u64) -> u64 {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub fn local_seconds(t: u64) -> u64 {
+    let Ok(time) = libc::time_t::try_from(t) else {
+        return t;
+    };
+    // SAFETY: localtime_r only writes the tm it is given, and an all-zero tm is a valid value.
+    let offset = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&time, &mut tm).is_null() {
+            return t;
+        }
+        tm.tm_gmtoff
+    };
+    t.saturating_add_signed(offset)
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn local_seconds(t: u64) -> u64 {
     t
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #[test]
+    fn local_time_is_shifted_by_the_offset_the_system_reports() {
+        let t = 1_780_000_000u64;
+        let Ok(out) = std::process::Command::new("date")
+            .args(["-d", &format!("@{t}"), "+%z"])
+            .output()
+        else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let text = text.trim();
+        let Some((sign, digits)) = text.split_at_checked(1).filter(|(_, d)| d.len() == 4) else {
+            return;
+        };
+        let (Ok(hours), Ok(minutes)) = (digits[..2].parse::<i64>(), digits[2..].parse::<i64>())
+        else {
+            return;
+        };
+        let offset = (hours * 3600 + minutes * 60) * if sign == "-" { -1 } else { 1 };
+        assert_eq!(super::local_seconds(t) as i64 - t as i64, offset);
+    }
 }

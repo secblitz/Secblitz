@@ -443,11 +443,6 @@ fn the_file_name_has_the_local_date_and_minute() {
             local_minute(1_791_556_200, "-", "")
         )
     );
-    #[cfg(not(windows))]
-    assert_eq!(
-        file_name(1_791_556_200),
-        "Secblitz-support-2026-10-09-1430.zip"
-    );
 }
 
 /// The test PC's time zone decides the local time, so the expected text is worked out here.
