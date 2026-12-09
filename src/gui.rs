@@ -960,7 +960,7 @@ impl App {
             }
             E::Recovered(Err(_)) => {
                 recovery::failed(&mut self.ctx);
-                let text = self.ctx.t(recovery::FAILED);
+                let text = self.ctx.t(crate::app::os_text::here(recovery::FAILED));
                 extra = self.update(Message::Toast(text, Tone::Warn));
             }
             E::Progress { phase, id, status } => {

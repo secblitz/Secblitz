@@ -41,8 +41,7 @@ pub enum Msg {
     Start,
 }
 
-pub const FAILED: &str =
-    "Windows wouldn't let Secblitz move the files. Close Secblitz everywhere and try again.";
+pub const FAILED: &str = crate::app::os_text::START_FRESH_FAILED;
 pub const DONE: &str = "Done. Check your computer again.";
 
 /// Nothing starts without the second question: only `Confirm` can lead to `Working`.
