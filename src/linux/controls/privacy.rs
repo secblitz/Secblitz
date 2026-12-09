@@ -113,10 +113,15 @@ pub fn write_countme(cx: &Cx, want: &Items) -> Result<()> {
             if changes.is_empty() {
                 return Ok(());
             }
-            let record: Vec<String> = changes
+            let mut record = cx.memo_read(COUNTME_MEMO)?.unwrap_or_default();
+            for line in changes
                 .iter()
                 .flat_map(|(p, _, secs)| secs.iter().map(move |s| format!("{p} {s}")))
-                .collect();
+            {
+                if !record.contains(&line) {
+                    record.push(line);
+                }
+            }
             cx.memo_write(COUNTME_MEMO, &record)?;
             for (path, text, sections) in changes {
                 let mut text = text;

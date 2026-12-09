@@ -982,6 +982,28 @@ fn fedora_counting_is_switched_off_in_the_files_that_had_it_and_only_those() {
 }
 
 #[test]
+fn a_second_counting_fix_keeps_the_record_of_the_first() {
+    let sim = fedora();
+    let first = "/etc/yum.repos.d/fedora.repo";
+    let original = sim.text(first).unwrap();
+    let mut b = backend(&sim);
+    let off = json!({"items": {"countme": 0}});
+    b.write("linux.countme", &off).unwrap();
+    sim.file(
+        "/etc/yum.repos.d/extra.repo",
+        "[extra]\nname=Extra\nenabled=1\ncountme=1\n",
+    );
+    b.write("linux.countme", &off).unwrap();
+    b.write("linux.countme", &json!({"items": {"countme": 1}}))
+        .unwrap();
+    assert_eq!(sim.text(first).unwrap(), original);
+    assert!(sim
+        .text("/etc/yum.repos.d/extra.repo")
+        .unwrap()
+        .contains("countme=1"));
+}
+
+#[test]
 fn counting_cannot_be_restored_without_its_record_and_says_so() {
     let sim = fedora();
     let mut b = backend(&sim);
