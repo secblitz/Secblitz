@@ -60,17 +60,8 @@ pub fn tooltip(lang: Lang, status: Option<&Status>) -> String {
     out
 }
 
-pub fn worsened(previous: &Status, now: &Status) -> bool {
-    now.protected < previous.protected
-        || now
-            .attention
-            .iter()
-            .any(|id| !previous.attention.contains(id))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Balloon {
-    Worsened,
     Reverted(Vec<String>),
     Blocked(Notice),
 }
@@ -78,7 +69,6 @@ pub enum Balloon {
 impl Balloon {
     pub fn page(&self) -> Option<&'static str> {
         match self {
-            Balloon::Worsened => None,
             Balloon::Reverted(_) => Some("protection"),
             Balloon::Blocked(_) => Some("web"),
         }
@@ -86,7 +76,6 @@ impl Balloon {
 
     pub fn text(&self, lang: Lang) -> String {
         match self {
-            Balloon::Worsened => lang.t("Your protection dropped. Open Secblitz to see why."),
             Balloon::Reverted(ids) => reverted_text(lang, ids),
             Balloon::Blocked(notice) => lang
                 .t(match notice.kind {
@@ -118,19 +107,11 @@ pub fn newly_reverted(previous: &Status, now: &Status) -> Vec<String> {
         .collect()
 }
 
+/// Only a setting switched back while nobody was looking is announced. Every other change to the
+/// status comes from a check the person just ran in the open app, which shows it already.
 pub fn status_balloon(previous: &Status, now: &Status, notify: &Notify) -> Option<Balloon> {
     let gained = newly_reverted(previous, now);
-    if gained.is_empty() {
-        return worsened(previous, now).then_some(Balloon::Worsened);
-    }
-    if notify.reverted {
-        return Some(Balloon::Reverted(gained));
-    }
-    let something_else = now
-        .attention
-        .iter()
-        .any(|id| !previous.attention.contains(id) && !gained.contains(id));
-    something_else.then_some(Balloon::Worsened)
+    (notify.reverted && !gained.is_empty()).then_some(Balloon::Reverted(gained))
 }
 
 pub const NOTICE_GAP: u64 = 10 * 60;
@@ -367,28 +348,10 @@ mod tests {
     }
 
     #[test]
-    fn alerts_only_when_protection_gets_worse() {
-        let before = st(State::Attention, 4, 6, &["a", "b"]);
-        assert!(!worsened(&before, &before));
-        assert!(!worsened(&before, &st(State::Attention, 5, 6, &["a"])));
-        assert!(worsened(&before, &st(State::Attention, 3, 6, &["a", "b"])));
-        assert!(worsened(&before, &st(State::Attention, 4, 6, &["a", "c"])));
-        assert!(!worsened(
-            &st(State::Ok, 6, 6, &[]),
-            &st(State::Ok, 6, 6, &[])
-        ));
-        assert!(worsened(
-            &st(State::Ok, 6, 6, &[]),
-            &st(State::Attention, 5, 6, &["z"])
-        ));
-    }
-
-    #[test]
     fn no_tray_text_has_an_em_dash() {
         let lang = Lang::parse("en").unwrap();
         let ids = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         for b in [
-            Balloon::Worsened,
             Balloon::Blocked(notice(Kind::Dangerous, "evil.example", 1)),
             Balloon::Blocked(notice(Kind::Scam, "shop.example", 1)),
             Balloon::Reverted(ids(&["defender.realtime"])),
@@ -431,7 +394,6 @@ mod tests {
 
     #[test]
     fn balloons_open_the_page_that_explains_them() {
-        assert_eq!(Balloon::Worsened.page(), None);
         assert_eq!(
             Balloon::Reverted(vec!["a".into()]).page(),
             Some("protection")
@@ -466,17 +428,19 @@ mod tests {
     }
 
     #[test]
-    fn without_new_switched_back_items_the_old_alert_rules_apply() {
+    fn a_check_the_person_ran_in_the_app_gets_no_balloon() {
         let on = Notify::new(true, true);
         let before = st(State::Attention, 4, 6, &["a", "b"]);
         assert_eq!(status_balloon(&before, &before, &on), None);
         assert_eq!(
             status_balloon(&before, &st(State::Attention, 3, 6, &["a", "b"]), &on),
-            Some(Balloon::Worsened)
+            None,
+            "an undo in the app"
         );
         assert_eq!(
-            status_balloon(&before, &st(State::Attention, 4, 6, &["a", "c"]), &on),
-            Some(Balloon::Worsened)
+            status_balloon(&before, &st(State::Attention, 4, 8, &["a", "b", "c"]), &on),
+            None,
+            "new checks after an update"
         );
         let kept = back(st(State::Attention, 4, 6, &["a", "b"]), &["a"]);
         assert_eq!(
@@ -486,16 +450,13 @@ mod tests {
     }
 
     #[test]
-    fn switching_the_notice_off_silences_switched_back_items_only() {
+    fn switching_the_notice_off_silences_switched_back_items() {
         let off = Notify::new(false, true);
         let before = st(State::Attention, 5, 6, &["a"]);
         let flipped = back(st(State::Attention, 4, 6, &["a", "b"]), &["b"]);
         assert_eq!(status_balloon(&before, &flipped, &off), None);
         let and_more = back(st(State::Attention, 3, 6, &["a", "b", "c"]), &["b"]);
-        assert_eq!(
-            status_balloon(&before, &and_more, &off),
-            Some(Balloon::Worsened)
-        );
+        assert_eq!(status_balloon(&before, &and_more, &off), None);
     }
 
     fn notice(kind: Kind, site: &str, at: u64) -> Notice {
