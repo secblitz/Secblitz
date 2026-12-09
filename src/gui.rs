@@ -303,6 +303,8 @@ pub enum Message {
     AppAccess(app_access::Msg),
     PageOpened(crate::guide::Page, bool),
     WindowFocus(bool),
+    /// The settings the monitor saw switched back, read when the window got the focus.
+    SwitchedBack(Option<Vec<String>>),
     OpenRequested(String),
     Welcome(welcome::Msg),
 }
@@ -384,11 +386,11 @@ pub struct App {
 
 impl App {
     /// A setting the monitor saw switched back after the result on screen was made.
-    fn switched_back_unseen(&mut self) -> bool {
-        let (Some(report), Some(status)) = (&self.ctx.report, secblitz::status::read()) else {
+    fn switched_back_unseen(&mut self, reverted: &[String]) -> bool {
+        let Some(report) = &self.ctx.report else {
             return false;
         };
-        let missed = app::last_check::missed_switch_backs(report, &status.reverted);
+        let missed = app::last_check::missed_switch_backs(report, reverted);
         let unseen = missed
             .iter()
             .any(|id| !self.switch_backs_seen.contains(*id));
@@ -774,9 +776,21 @@ impl App {
             }
             Message::WindowFocus(focused) => {
                 self.focused = focused;
-                let idle = self.ctx.checking.is_none() && !self.ctx.busy && self.may_check;
-                let recheck = self.recheck.focus(focused, std::time::Instant::now(), idle);
-                if recheck || (focused && idle && self.switched_back_unseen()) {
+                let idle = self.idle();
+                if self.recheck.focus(focused, std::time::Instant::now(), idle) {
+                    self.update(Message::CheckNow)
+                } else if focused && idle && self.ctx.report.is_some() {
+                    Task::perform(
+                        blocking(|| secblitz::status::read().map(|s| s.reverted)),
+                        Message::SwitchedBack,
+                    )
+                } else {
+                    Task::none()
+                }
+            }
+            Message::SwitchedBack(reverted) => {
+                let reverted = reverted.unwrap_or_default();
+                if self.idle() && self.switched_back_unseen(&reverted) {
                     self.update(Message::CheckNow)
                 } else {
                     Task::none()
@@ -874,6 +888,11 @@ impl App {
             Message::Recovery(m) => recovery::update(m, &mut self.ctx),
             Message::AppAccess(m) => app_access::update(&mut self.app_access, m, &mut self.ctx),
         }
+    }
+
+    /// Nothing is running, and the person has agreed to checks.
+    fn idle(&self) -> bool {
+        self.ctx.checking.is_none() && !self.ctx.busy && self.may_check
     }
 
     fn on_worker(&mut self, event: worker::Event) -> Task<Message> {
@@ -1013,17 +1032,13 @@ impl App {
     }
 
     fn record_recovery(&mut self) {
-        let Some(dir) = self.ctx.state_dir.clone() else {
-            return;
-        };
         let entry = self.entry(
             app::history::now(),
             app::history::Kind::Recovery,
             &Score::default(),
             0,
         );
-        let _ = app::history::record(&dir, &entry);
-        forget_check(Some(dir));
+        persist::record_and_forget(self.ctx.state_dir.clone(), entry);
     }
 
     fn assessed(&mut self, outcome: &worker::Outcome, kind: app::history::Kind, n: usize) {
