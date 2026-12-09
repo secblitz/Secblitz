@@ -1,5 +1,5 @@
 //! Fix / undo flow drawn over any page: review sheet → working → result.
-use super::fixes::row_text;
+use super::fixes::{needs_restart, row_text};
 use crate::app::flow::{self, Summary, SummaryKind};
 use crate::app::worker::{self, Job, Phase};
 use crate::gui::icons::Icon;
@@ -266,7 +266,7 @@ fn plan_row(ctx: &Ctx, id: &str, with_impact: bool) -> PlanRow {
         id: id.to_owned(),
         name: ctx.lang.control(id),
         line: (with_impact && !lines.is_empty()).then(|| lines.join("\n")),
-        restart: ctx.catalog.restart.iter().any(|x| x == id) || notices.restart,
+        restart: needs_restart(ctx, id),
         managed: with_impact && notices.managed,
         undoable: !with_impact || notices.undoable,
     }
@@ -328,7 +328,7 @@ fn undo_row(ctx: &Ctx, id: &str) -> PlanRow {
                 ctx.t(impact)
             )
         }),
-        restart: ctx.catalog.restart.iter().any(|x| x == id),
+        restart: needs_restart(ctx, id),
         managed: false,
         undoable: true,
     }
@@ -1092,7 +1092,7 @@ fn review_view<'a>(
         ctx.t("Fix {n} problems?").replace("{n}", &n.to_string())
     };
     let mut c = column![widgets::h2(p, title)].spacing(theme::S3);
-    let restart_label = ctx.t("Needs restart");
+    let restart_label = ctx.t("Restart needed");
     if chosen {
         let one = n == 1 && state.plan.len() <= 1;
         c = c.push(widgets::muted(

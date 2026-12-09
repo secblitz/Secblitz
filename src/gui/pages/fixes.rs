@@ -404,6 +404,11 @@ fn app_label(lang: Lang, label: &str) -> String {
     format!("{path} ({note})")
 }
 
+pub fn needs_restart(ctx: &Ctx, id: &str) -> bool {
+    ctx.catalog.restart.iter().any(|x| x == id)
+        || secblitz::hardening::spec(id).is_some_and(|s| s.reboot)
+}
+
 fn item_names(r: &secblitz::engine::Outcome) -> Option<(&'static str, Vec<&str>)> {
     let (key, kind) = match r.id.as_str() {
         "accounts.stale_enabled" => ("Accounts: {names}", "account"),
@@ -440,8 +445,7 @@ fn build(ctx: &Ctx, report: &Report) -> Rows {
         } else {
             format!("{} {}", ctx.t(a.impact_prefix()), ctx.t(impact))
         };
-        let restart = ctx.catalog.restart.iter().any(|x| x == id)
-            || r.detail.to_lowercase().contains("restart");
+        let restart = needs_restart(ctx, id);
         let list = if score::classify(r) == Class::Excluded {
             &mut rows.privacy
         } else {
