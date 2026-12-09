@@ -139,7 +139,7 @@ fn overridden(cx: &Cx, dropin: &str, sysctl: &str, wanted: u32) -> bool {
     last.is_some_and(|v| v.parse::<u32>().ok() != Some(wanted))
 }
 
-fn write_sysctl(cx: &Cx, want: &Items, def: &Def) -> Result<()> {
+pub(super) fn write_sysctl(cx: &Cx, want: &Items, def: &Def) -> Result<()> {
     let catalog = spec(def.id).ok_or_else(|| plain(UNRECOGNISED))?;
     for (key, sysctl) in def.keys {
         let Some(Item::Num(value)) = want.get(*key) else {

@@ -370,6 +370,32 @@ fn the_kernel_file_holds_only_what_secblitz_set() {
 }
 
 #[test]
+fn kernel_and_ptrace_fixes_stop_when_a_later_file_sets_the_old_value_again() {
+    for (id, running, line) in [
+        (
+            "linux.kernel_protections",
+            "/proc/sys/kernel/kptr_restrict",
+            "kernel.kptr_restrict = 0\n",
+        ),
+        (
+            "linux.ptrace",
+            "/proc/sys/kernel/yama/ptrace_scope",
+            "kernel.yama.ptrace_scope = 0\n",
+        ),
+    ] {
+        let sim = ubuntu();
+        sim.file(running, "0\n");
+        sim.file("/etc/sysctl.d/99-local.conf", line);
+        let mut b = backend(&sim);
+        let before = value(&mut b, id);
+        let fixed = spec(id).unwrap().derive_target(&before).unwrap();
+        let e = b.write(id, &fixed).unwrap_err();
+        assert_eq!(e.to_string(), super::hardening::OVERRIDDEN, "{id}");
+        assert_eq!(value(&mut b, id), before, "{id}");
+    }
+}
+
+#[test]
 fn crash_reports_are_switched_off_in_place_and_back() {
     let sim = ubuntu();
     let original = sim.text("/etc/default/apport").unwrap();
