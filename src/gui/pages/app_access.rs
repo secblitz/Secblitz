@@ -336,7 +336,6 @@ fn listing_rows<'a>(state: &State, ctx: &Ctx, listing: &Listing) -> Vec<El<'a>> 
     rows
 }
 
-#[allow(dead_code)]
 pub fn view<'a>(state: &'a State, ctx: &'a Ctx) -> El<'a> {
     let p = ctx.palette;
     let capability = state.capability;
