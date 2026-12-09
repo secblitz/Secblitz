@@ -12,7 +12,10 @@ use std::{
     },
     path::{Path, PathBuf},
     ptr::{null, null_mut},
-    sync::{mpsc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Mutex, OnceLock,
+    },
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
@@ -836,61 +839,97 @@ pub(super) fn collect(context: &Context) -> Vec<Diagnostic> {
     }
     let deadline = Instant::now() + Duration::from_secs(COLLECTION_TIMEOUT_SECONDS);
     let root = windows_directory();
-    let mut output = Vec::new();
-    for &id in ProbeId::ALL {
-        if id == ProbeId::BrowserExtensions {
-            let reason = if context.original_user == OriginalUserScope::Omit {
-                Some(UnknownReason::NotRequested)
-            } else if require_original_user().is_err() {
-                Some(UnknownReason::OriginalUserNotVerified)
-            } else {
-                None
-            };
-            if let Some(reason) = reason {
-                output.push(unavailable(id, reason));
-                continue;
-            }
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, Diagnostic)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..PROBE_WORKERS)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&id) = ProbeId::ALL.get(at) else {
+                            break;
+                        };
+                        mine.push((at, probe(id, context, &root, deadline)));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap_or_default())
+            .collect()
+    });
+    done.sort_by_key(|(at, _)| *at);
+    let mut done = done.into_iter().peekable();
+    ProbeId::ALL
+        .iter()
+        .enumerate()
+        .map(|(at, &id)| match done.next_if(|(got, _)| *got == at) {
+            Some((_, diagnostic)) => diagnostic,
+            None => unavailable(id, UnknownReason::Unavailable),
+        })
+        .collect()
+}
+
+/// Each probe is its own process, so a few run side by side to keep the whole check short on a
+/// slow computer without loading it with a process per probe at once.
+const PROBE_WORKERS: usize = 3;
+
+fn probe(
+    id: ProbeId,
+    context: &Context,
+    root: &ProbeResult<PathBuf>,
+    deadline: Instant,
+) -> Diagnostic {
+    if id == ProbeId::BrowserExtensions {
+        let reason = if context.original_user == OriginalUserScope::Omit {
+            Some(UnknownReason::NotRequested)
+        } else if require_original_user().is_err() {
+            Some(UnknownReason::OriginalUserNotVerified)
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return unavailable(id, reason);
         }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            output.push(unavailable(id, UnknownReason::CollectionDeadline));
-            continue;
-        };
-        let timeout = remaining.min(Duration::from_secs(PROBE_TIMEOUT_SECONDS));
-        let result = match id {
-            ProbeId::Proxy => {
-                native_bounded(&PROXY, timeout.min(Duration::from_secs(2)), || Ok(proxy()))
-            }
-            ProbeId::Permissions => {
-                native_bounded(&AUDIT, timeout.min(Duration::from_secs(2)), permissions)
-            }
-            ProbeId::WifiSecurity => {
-                native_bounded(&WIFI, timeout.min(Duration::from_secs(3)), wifi)
-            }
-            ProbeId::RunHistory => require_shell_user().and_then(|()| run_history()),
-            _ => match &root {
-                Ok(root) => run(root, id, timeout).and_then(|bytes| match id {
-                    ProbeId::WinRe => Ok(Evidence::WinRe(parse::winre(&bytes))),
-                    ProbeId::WindowsHello => Ok(Evidence::WindowsHello(parse::dsreg(&bytes))),
-                    _ => parse::decode(id, &bytes),
-                }),
-                Err(reason) => Err(*reason),
-            },
-        };
-        output.push(match result {
-            Ok(evidence) => Diagnostic {
-                id,
-                scope: id.scope(),
-                observed_at_unix_seconds: now(),
-                source: id.source().into(),
-                status: Status::Unknown,
-                evidence: Some(evidence),
-                failure: None,
-                assessments: vec![],
-            },
-            Err(reason) => unavailable(id, reason),
-        });
     }
-    output
+    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        return unavailable(id, UnknownReason::CollectionDeadline);
+    };
+    let timeout = remaining.min(Duration::from_secs(PROBE_TIMEOUT_SECONDS));
+    let result = match id {
+        ProbeId::Proxy => {
+            native_bounded(&PROXY, timeout.min(Duration::from_secs(2)), || Ok(proxy()))
+        }
+        ProbeId::Permissions => {
+            native_bounded(&AUDIT, timeout.min(Duration::from_secs(2)), permissions)
+        }
+        ProbeId::WifiSecurity => native_bounded(&WIFI, timeout.min(Duration::from_secs(3)), wifi),
+        ProbeId::RunHistory => require_shell_user().and_then(|()| run_history()),
+        _ => match root {
+            Ok(root) => run(root, id, timeout).and_then(|bytes| match id {
+                ProbeId::WinRe => Ok(Evidence::WinRe(parse::winre(&bytes))),
+                ProbeId::WindowsHello => Ok(Evidence::WindowsHello(parse::dsreg(&bytes))),
+                _ => parse::decode(id, &bytes),
+            }),
+            Err(reason) => Err(*reason),
+        },
+    };
+    match result {
+        Ok(evidence) => Diagnostic {
+            id,
+            scope: id.scope(),
+            observed_at_unix_seconds: now(),
+            source: id.source().into(),
+            status: Status::Unknown,
+            evidence: Some(evidence),
+            failure: None,
+            assessments: vec![],
+        },
+        Err(reason) => unavailable(id, reason),
+    }
 }
 
 #[cfg(test)]
