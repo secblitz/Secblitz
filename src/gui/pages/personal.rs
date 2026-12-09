@@ -59,7 +59,17 @@ pub fn on_enter(state: &mut State, ctx: &mut Ctx) -> Task<Message> {
     if state.cells.iter().all(|c| *c == Cell::Idle) {
         return update(state, Msg::Load, ctx);
     }
-    Task::none()
+    let mut tasks = Vec::new();
+    for setting in Setting::PERSONAL {
+        // Nearby sharing is left out of the list when it can't be read, so there is nothing to try again.
+        if setting != Setting::NearbySharing
+            && state.cells[cell(setting)] == Cell::Known(Reply::Unknown)
+        {
+            state.cells[cell(setting)] = Cell::Loading;
+            tasks.push(query(ctx, setting));
+        }
+    }
+    Task::batch(tasks)
 }
 
 fn query(ctx: &Ctx, setting: Setting) -> Task<Message> {
@@ -272,6 +282,32 @@ fn setting_row<'a>(state: &'a State, ctx: &'a Ctx, setting: Setting) -> Option<E
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_the_page_again_reads_the_settings_that_could_not_be_checked() {
+        let (app, _) = crate::gui::App::new(crate::gui::Options {
+            lang: crate::i18n::Lang::En,
+            broker: None,
+            start: None,
+            check: false,
+        });
+        let mut ctx = app.ctx;
+        ctx.helper = Helper::Ready;
+        let mut state = State::default();
+        state.cells[cell(Setting::StoreAppsWebCheck)] = Cell::Known(Reply::Unknown);
+        state.cells[cell(Setting::ShowExtensions)] = Cell::Known(Reply::Safe);
+        state.cells[cell(Setting::NearbySharing)] = Cell::Known(Reply::Unknown);
+        let _ = on_enter(&mut state, &mut ctx);
+        assert_eq!(state.cells[cell(Setting::StoreAppsWebCheck)], Cell::Loading);
+        assert_eq!(
+            state.cells[cell(Setting::ShowExtensions)],
+            Cell::Known(Reply::Safe)
+        );
+        assert_eq!(
+            state.cells[cell(Setting::NearbySharing)],
+            Cell::Known(Reply::Unknown)
+        );
+    }
 
     #[test]
     fn every_setting_has_a_cell_and_a_label_and_an_explainer() {

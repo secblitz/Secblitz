@@ -586,11 +586,19 @@ pub fn backend() -> Result<Box<dyn Backend>> {
     );
     Ok(Box::new(WindowsBackend))
 }
-fn observe_one(id: &str) -> Result<Observation> {
+/// What the memory integrity and kernel stack gates read, shared by the checks of one pass so
+/// the slow reads happen once.
+#[derive(Default)]
+struct VbsReads {
+    facts: std::sync::OnceLock<Option<crate::vbs::Facts>>,
+    drivers: std::sync::OnceLock<crate::vbs::Scan>,
+}
+
+fn observe_one(id: &str, vbs: &VbsReads) -> Result<Observation> {
     let mut obs: Observation = run("observe", Some(id), None)?;
     validate_value(id, &obs.value)?;
     crate::model::validate_observation(id, &obs)?;
-    vbs_gate(id, &mut obs);
+    vbs_gate(id, &mut obs, vbs);
     Ok(obs)
 }
 
@@ -599,7 +607,7 @@ fn observe_one(id: &str) -> Result<Observation> {
 /// passing the static scan. The extra checks run only for a fix that would be
 /// offered, so a safe state and an undo are never held back by them. Any
 /// doubt means "not offered", never a guess.
-fn vbs_gate(id: &str, obs: &mut Observation) {
+fn vbs_gate(id: &str, obs: &mut Observation, reads: &VbsReads) {
     use crate::vbs::{decide, Decision};
     let Some(spec) = crate::hardening::spec(id).filter(|_| crate::vbs::is_vbs_check_id(id)) else {
         return;
@@ -608,11 +616,18 @@ fn vbs_gate(id: &str, obs: &mut Observation) {
         return;
     }
     let verdict = (|| -> Result<Decision> {
-        let facts = vbs_native::facts()?;
+        let facts = reads
+            .facts
+            .get_or_init(|| vbs_native::facts().ok())
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!(crate::vbs::UNREADABLE))?;
         let windows = windows_dir()?.to_string_lossy().into_owned();
         let cpu = crate::vbs::cpu_has_shadow_stacks();
-        Ok(decide(id, &facts, cpu, &mut || {
-            vbs_native::scan_drivers(&windows)
+        Ok(decide(id, facts, cpu, &mut || {
+            reads
+                .drivers
+                .get_or_init(|| vbs_native::scan_drivers(&windows))
+                .clone()
         }))
     })();
     match verdict {
@@ -637,13 +652,14 @@ impl Backend for WindowsBackend {
         super::controls()
     }
     fn observe(&mut self, id: &str) -> Result<Observation> {
-        observe_one(id)
+        observe_one(id, &VbsReads::default())
     }
     fn observe_many(&mut self, ids: &[&str]) -> Vec<Result<Observation>> {
+        let vbs = &VbsReads::default();
         std::thread::scope(|s| {
             let reads: Vec<_> = ids
                 .iter()
-                .map(|id| s.spawn(move || observe_one(id)))
+                .map(|id| s.spawn(move || observe_one(id, vbs)))
                 .collect();
             reads
                 .into_iter()

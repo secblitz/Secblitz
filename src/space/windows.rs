@@ -507,10 +507,12 @@ fn clean_update_leftovers() -> Result<Tally> {
     let reply = crate::platform::run_dism_json(COMPONENT_CLEANUP, Duration::from_secs(60 * 60))
         .context("Windows could not tidy the leftovers from updates")?;
     component_cleanup_outcome(&reply)?;
-    let _ = run_json(
+    if let Err(e) = run_json(
         "$WarningPreference = 'SilentlyContinue'; Delete-DeliveryOptimizationCache -Force; [pscustomobject]@{ ok = $true } | ConvertTo-Json -Compress",
         Duration::from_secs(5 * 60),
-    );
+    ) {
+        eprintln!("Could not empty the update download cache: {e:#}");
+    }
     let bytes = match (before, free_bytes()) {
         (Some(before), Some(after)) => after.saturating_sub(before),
         _ => 0,

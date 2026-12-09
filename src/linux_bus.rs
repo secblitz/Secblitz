@@ -5,7 +5,6 @@
 #[path = "linux/cleanup.rs"]
 pub mod cleanup;
 #[cfg(target_os = "linux")]
-#[allow(dead_code)]
 #[path = "linux/client.rs"]
 pub mod client;
 #[cfg(target_os = "linux")]

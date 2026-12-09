@@ -2,6 +2,7 @@
 use super::anim::{self, DECELERATE};
 use crate::gui::theme::{self, Palette, Tone};
 use crate::gui::Message;
+use crate::i18n::Lang;
 use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Text};
 use iced::{mouse, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 use std::hash::{Hash, Hasher};
@@ -72,13 +73,19 @@ pub fn bar_height(value: u64, top: u64, plot_height: f32) -> f32 {
     (plot_height * (value as f32 / top as f32).min(1.0)).max(MIN_BAR)
 }
 
+/// How the chart writes its days and counts, and the language that writing is in.
+pub struct Labels<'a> {
+    pub lang: Lang,
+    pub date: &'a dyn Fn(u64) -> String,
+    pub count: &'a dyn Fn(u64) -> String,
+}
+
 struct Bars<'a> {
     p: Palette,
     tone: Tone,
     days: &'a [(u64, u64)],
     cache: &'a Cache,
-    date: &'a dyn Fn(u64) -> String,
-    count: &'a dyn Fn(u64) -> String,
+    labels: Labels<'a>,
 }
 
 #[derive(Default)]
@@ -117,6 +124,7 @@ impl Bars<'_> {
         }
         (self.p.mode as u8).hash(&mut h);
         (self.tone as u8).hash(&mut h);
+        (self.labels.lang as u8).hash(&mut h);
         size.width.to_bits().hash(&mut h);
         h.finish() | 1
     }
@@ -156,14 +164,14 @@ impl Bars<'_> {
             };
         use iced::alignment::Horizontal::{Center, Left, Right};
         f.fill_text(small(
-            (self.count)(top),
+            (self.labels.count)(top),
             plot.left - 8.0,
             plot.top,
             Right,
             0.8,
         ));
         f.fill_text(small(
-            (self.count)(0),
+            (self.labels.count)(0),
             plot.left - 8.0,
             plot.bottom,
             Right,
@@ -176,7 +184,7 @@ impl Bars<'_> {
         let widest = self
             .days
             .iter()
-            .map(|(d, _)| (self.date)(*d).chars().count())
+            .map(|(d, _)| (self.labels.date)(*d).chars().count())
             .max()
             .unwrap_or(0) as f32
             * CHAR_W;
@@ -191,7 +199,13 @@ impl Bars<'_> {
             } else {
                 (x + w / 2.0, Center)
             };
-            f.fill_text(small((self.date)(self.days[*i].0), x, ly, align, 1.0));
+            f.fill_text(small(
+                (self.labels.date)(self.days[*i].0),
+                x,
+                ly,
+                align,
+                1.0,
+            ));
         }
         let height = plot.bottom - plot.top;
         for (i, (_, value)) in self.days.iter().enumerate() {
@@ -243,7 +257,11 @@ impl Bars<'_> {
                 tone,
             );
         }
-        let label = format!("{}  ·  {}", (self.date)(day), (self.count)(value));
+        let label = format!(
+            "{}  ·  {}",
+            (self.labels.date)(day),
+            (self.labels.count)(value)
+        );
         let tw = label.chars().count() as f32 * 6.8 + 20.0;
         let th = 26.0;
         let tx = (center - tw / 2.0).clamp(2.0, (size.width - tw - 2.0).max(2.0));
@@ -359,8 +377,7 @@ pub fn daily<'a>(
     tone: Tone,
     days: &'a [(u64, u64)],
     cache: &'a Cache,
-    date: &'a dyn Fn(u64) -> String,
-    count: &'a dyn Fn(u64) -> String,
+    labels: Labels<'a>,
     height: f32,
 ) -> Element<'a, Message> {
     canvas::Canvas::new(Bars {
@@ -368,8 +385,7 @@ pub fn daily<'a>(
         tone,
         days,
         cache,
-        date,
-        count,
+        labels,
     })
     .width(Length::Fill)
     .height(Length::Fixed(height))
@@ -379,6 +395,27 @@ pub fn daily<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_language_redraws_the_labels() {
+        let cache = Cache::new();
+        let days = [(1, 2), (2, 3)];
+        let label = |_: u64| String::new();
+        let bars = |lang| Bars {
+            p: theme::LIGHT,
+            tone: Tone::Brand,
+            days: &days,
+            cache: &cache,
+            labels: Labels {
+                lang,
+                date: &label,
+                count: &label,
+            },
+        };
+        let size = Size::new(300.0, 100.0);
+        assert_eq!(bars(Lang::De).key(size), bars(Lang::De).key(size));
+        assert_ne!(bars(Lang::En).key(size), bars(Lang::De).key(size));
+    }
 
     #[test]
     fn the_scale_ends_on_a_round_number_that_holds_the_biggest_day() {

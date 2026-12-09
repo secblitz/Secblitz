@@ -91,11 +91,11 @@ fn kept(cx: &Cx, def: &Def) -> Result<BTreeMap<&'static str, u32>> {
 }
 
 pub fn write(cx: &Cx, want: &Items) -> Result<()> {
-    write_def(cx, want, &PROTECTIONS)
+    super::hardening::write_sysctl(cx, want, &PROTECTIONS)
 }
 
 pub fn write_ptrace(cx: &Cx, want: &Items) -> Result<()> {
-    write_def(cx, want, &PTRACE)
+    super::hardening::write_sysctl(cx, want, &PTRACE)
 }
 
 pub(super) fn write_def(cx: &Cx, want: &Items, def: &Def) -> Result<()> {

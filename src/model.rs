@@ -190,11 +190,14 @@ pub struct Readiness {
     pub windows_update_reboot: Probe<bool>,
 }
 
+/// Room for several full copies of the largest undo record, so a fix never starts that could not be recorded.
+pub const JOURNAL_SPACE: u64 = 8 * 1024 * 1024;
+
 impl Readiness {
     /// Unknown probes and informational power/reboot signals do not block; undo keeps its own gates.
     pub fn blocks_repairs(&self) -> bool {
         matches!(&self.system_volume, Probe::Known(v) if v.read_only)
-            || matches!(&self.journal_volume, Probe::Known(v) if v.read_only || v.available_bytes == 0)
+            || matches!(&self.journal_volume, Probe::Known(v) if v.read_only || v.available_bytes < JOURNAL_SPACE)
     }
 }
 

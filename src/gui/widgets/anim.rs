@@ -204,9 +204,121 @@ fn system_reduced() -> bool {
     ok != 0 && on == 0
 }
 
-#[cfg(not(windows))]
+#[cfg(all(target_os = "linux", not(test)))]
+fn system_reduced() -> bool {
+    desktop::reduced()
+}
+
+// Tests keep full motion so they do not depend on the desktop they run on.
+#[cfg(not(any(windows, all(target_os = "linux", not(test)))))]
 fn system_reduced() -> bool {
     false
+}
+
+/// The desktop's own "reduce motion" answer wins; older GNOME only has its animations switch.
+#[cfg(any(target_os = "linux", test))]
+fn desktop_reduced(reduced_motion: Option<u32>, animations_on: Option<bool>) -> Option<bool> {
+    match (reduced_motion, animations_on) {
+        (Some(v), _) => Some(v == 1),
+        (None, Some(on)) => Some(!on),
+        (None, None) => None,
+    }
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+mod desktop {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use zbus::{Connection, OwnedVariant, Variant};
+
+    const PORTAL: &str = "org.freedesktop.portal.Desktop";
+    const PATH: &str = "/org/freedesktop/portal/desktop";
+    const SETTINGS: &str = "org.freedesktop.portal.Settings";
+
+    static REDUCED: AtomicBool = AtomicBool::new(false);
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    static BUS: Mutex<Option<Connection>> = Mutex::new(None);
+
+    /// The last answer the desktop gave. A fresh one is fetched on another thread, so drawing never waits on the bus.
+    pub fn reduced() -> bool {
+        if !ASKING.swap(true, Ordering::AcqRel) {
+            let asked = std::thread::Builder::new()
+                .name("motion-setting".into())
+                .spawn(|| {
+                    if let Some(v) = ask() {
+                        REDUCED.store(v, Ordering::Release);
+                    }
+                    ASKING.store(false, Ordering::Release);
+                });
+            if asked.is_err() {
+                ASKING.store(false, Ordering::Release);
+            }
+        }
+        REDUCED.load(Ordering::Acquire)
+    }
+
+    fn ask() -> Option<bool> {
+        zbus::block_on(async {
+            let bus = connect().await?;
+            let motion = read(&bus, "org.freedesktop.appearance", "reduced-motion")
+                .await
+                .and_then(|v| as_u32(&v));
+            let animations = match motion {
+                Some(_) => None,
+                None => read(&bus, "org.gnome.desktop.interface", "enable-animations")
+                    .await
+                    .and_then(|v| as_bool(&v)),
+            };
+            super::desktop_reduced(motion, animations)
+        })
+    }
+
+    async fn connect() -> Option<Connection> {
+        if let Some(bus) = BUS.lock().ok()?.clone() {
+            return Some(bus);
+        }
+        let bus = zbus::connection::Builder::session()
+            .method_timeout(Duration::from_secs(5))
+            .build()
+            .await
+            .ok()?;
+        *BUS.lock().ok()? = Some(bus.clone());
+        Some(bus)
+    }
+
+    async fn read(bus: &Connection, namespace: &str, key: &str) -> Option<OwnedVariant> {
+        let body = (namespace, key);
+        let reply = match bus
+            .call_method(Some(PORTAL), PATH, Some(SETTINGS), "ReadOne", &body)
+            .await
+        {
+            Ok(reply) => reply,
+            // Portals before version 2 only have Read.
+            Err(_) => bus
+                .call_method(Some(PORTAL), PATH, Some(SETTINGS), "Read", &body)
+                .await
+                .ok()?,
+        };
+        reply.body().deserialize().ok()
+    }
+
+    // Read wraps the answer in one more variant than ReadOne.
+    fn as_u32(v: &Variant) -> Option<u32> {
+        match v {
+            Variant::U32(n) => Some(*n),
+            Variant::Variant(inner) => as_u32(inner),
+            _ => None,
+        }
+    }
+
+    fn as_bool(v: &Variant) -> Option<bool> {
+        match v {
+            Variant::Bool(b) => Some(*b),
+            Variant::Variant(inner) => as_bool(inner),
+            _ => None,
+        }
+    }
 }
 
 fn effective(t: f32, reduced: bool) -> f32 {
@@ -723,6 +835,16 @@ mod tests {
         ANSWER.store(false, Ordering::SeqCst);
         assert!(motion.reduced_at(t0 + Duration::from_secs(2)));
         assert!(!motion.reduced_at(t0 + Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn the_desktop_motion_setting_is_read_like_the_desktop_means_it() {
+        assert_eq!(desktop_reduced(Some(1), None), Some(true));
+        assert_eq!(desktop_reduced(Some(0), None), Some(false));
+        assert_eq!(desktop_reduced(Some(0), Some(false)), Some(false));
+        assert_eq!(desktop_reduced(None, Some(false)), Some(true));
+        assert_eq!(desktop_reduced(None, Some(true)), Some(false));
+        assert_eq!(desktop_reduced(None, None), None);
     }
 
     #[test]

@@ -17,11 +17,10 @@ use std::path::Path;
 const APT_DROPIN: &str = "/etc/apt/apt.conf.d/52secblitz-auto-upgrades";
 const APT_NOTE: &str = "// Written by Secblitz. Delete this file to go back to how it was.\n";
 const DNF_CONF: &str = "/etc/dnf/automatic.conf";
-const DNF_FILES: [&str; 3] = [
-    "/usr/share/dnf5/dnf5-plugins/automatic.conf",
-    "/etc/dnf/dnf5-plugins/automatic.conf",
-    DNF_CONF,
-];
+const DNF_VENDOR: &str = "/usr/share/dnf5/dnf5-plugins/automatic.conf";
+const DNF_VENDOR_DROPINS: &str = "/usr/share/dnf5/dnf5-plugins/automatic.conf.d";
+const DNF_OLD: &str = "/etc/dnf/dnf5-plugins/automatic.conf";
+const DNF_DROPINS: &str = "/etc/dnf/automatic.conf.d";
 const TIMER: &str = "dnf5-automatic.timer";
 const MEMO: &str = "dnf-automatic";
 const MINT_TOOL: &str = "/usr/bin/mintupdate-automation";
@@ -116,8 +115,7 @@ fn observe_apt(cx: &Cx) -> Result<Observation> {
 /// Our own drop-in is removed first, so an undo returns to what the other files say; it is written again only when
 /// they do not already give the wanted value.
 fn write_apt(cx: &Cx, days: u32) -> Result<()> {
-    cx.remove(APT_DROPIN)?;
-    let (now, lists) = periodic(cx)?;
+    let (now, lists) = cx.read_without(APT_DROPIN, || periodic(cx))?;
     if now == days {
         return Ok(());
     }
@@ -195,17 +193,40 @@ fn write_mint(cx: &Cx, days: u32) -> Result<()> {
     cx.memo_clear(MINT_MEMO)
 }
 
-fn dnf_applies(cx: &Cx) -> Result<bool> {
+fn dropins(cx: &Cx, dir: &str) -> Vec<String> {
+    cx.list(dir)
+        .into_iter()
+        .filter(|name| name.ends_with(".conf"))
+        .map(|name| format!("{dir}/{name}"))
+        .collect()
+}
+
+/// The last `apply_updates` the files say, read in the order dnf5 reads them.
+fn last_apply(cx: &Cx, paths: &[String]) -> Result<Option<String>> {
     let mut apply = None;
-    for path in DNF_FILES {
+    for path in paths {
         if let Some(text) = cx.text(path)? {
             if let Some(v) = ini::get(&text, &["commands"], "apply_updates") {
                 apply = Some(v);
             }
         }
     }
-    Ok(apply
-        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "yes" | "true" | "1" | "on")))
+    Ok(apply)
+}
+
+fn is_yes(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "yes" | "true" | "1" | "on"
+    )
+}
+
+fn dnf_applies(cx: &Cx) -> Result<bool> {
+    let mut paths = vec![DNF_VENDOR.to_string()];
+    paths.extend(dropins(cx, DNF_VENDOR_DROPINS));
+    paths.extend([DNF_OLD.to_string(), DNF_CONF.to_string()]);
+    paths.extend(dropins(cx, DNF_DROPINS));
+    Ok(last_apply(cx, &paths)?.is_some_and(|v| is_yes(&v)))
 }
 
 /// Fedora Workstation without the automatic updater still downloads updates through the Software app.
@@ -241,6 +262,9 @@ fn write_dnf(cx: &Cx, timer: Option<Unit>, days: u32) -> Result<()> {
     if days > 0 {
         let already = timer.enabled() && dnf_applies(cx)?;
         if !already {
+            if last_apply(cx, &dropins(cx, DNF_DROPINS))?.is_some_and(|v| !is_yes(&v)) {
+                return Err(plain(super::hardening::OVERRIDDEN));
+            }
             let before = key(&own).unwrap_or_else(|| "absent".into());
             if before.is_empty() || before.contains(char::is_whitespace) {
                 return Err(plain(super::UNRECOGNISED));

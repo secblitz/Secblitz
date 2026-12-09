@@ -190,18 +190,23 @@ mod recovery {
                     "phase {phase}, cut {cut}"
                 );
                 assert!(e.storage_failed);
-                assert!(e.revert(|_| {}).is_err());
                 assert_eq!(fs::read(&path).unwrap(), committed);
                 assert!(state.borrow().writes.is_empty());
-                drop((tx, e));
-                let mut e = reopen(&dir, &state, &[DEFENDER]);
+                drop(tx);
+                // The failed session recovers the same way a fresh one does.
+                let mut e = if cut % 2 == 0 {
+                    e
+                } else {
+                    drop(e);
+                    reopen(&dir, &state, &[DEFENDER])
+                };
+                e.revert(|_| {}).unwrap();
+                assert!(!e.storage_failed);
                 assert_eq!(
                     fs::read(evidence(&dir, NAME, &snapshot[..cut])).unwrap(),
                     snapshot[..cut]
                 );
                 assert!(!dir.path().join(format!("{NAME}.jsonl.next")).exists());
-                assert_eq!(fs::read(&path).unwrap(), committed);
-                e.revert(|_| {}).unwrap();
                 assert_eq!(state.borrow().values[DEFENDER], json!(true));
                 assert_eq!(
                     state.borrow().writes.len(),
@@ -356,9 +361,13 @@ mod recovery {
                         expected_writes,
                         "{point} {restore} {ordinal}"
                     );
-                    assert!(e.history().is_err());
-                    drop(e);
-                    let mut e = reopen(&dir, &state, &[DEFENDER]);
+                    e.history().unwrap();
+                    let mut e = if ordinal % 2 == 0 {
+                        e
+                    } else {
+                        drop(e);
+                        reopen(&dir, &state, &[DEFENDER])
+                    };
                     e.revert(|_| {}).unwrap();
                     assert_eq!(state.borrow().values[DEFENDER], json!(true));
                     // A failed result publication cannot repeat a restore that

@@ -99,7 +99,7 @@ fn show(args: WarnArgs, browser: Browser, lang: Lang) -> anyhow::Result<()> {
         Panel::update,
         Panel::view,
     )
-    .title(|_: &Panel| PANEL_TITLE.to_owned())
+    .title(|panel: &Panel| panel.lang.t(PANEL_TITLE))
     .theme(|panel: &Panel| panel.palette.theme())
     .subscription(Panel::subscription)
     .window_size(size)
@@ -133,17 +133,11 @@ fn window_settings(size: iced::Size) -> iced::window::Settings {
 }
 
 fn ticks() -> impl iced::futures::Stream<Item = Message> {
-    super::blocking_stream(|emit| loop {
-        std::thread::sleep(FOLLOW_EVERY);
-        emit(Message::Follow(Instant::now()));
-    })
+    super::ticks(FOLLOW_EVERY, || Message::Follow(Instant::now()))
 }
 
 fn spin() -> impl iced::futures::Stream<Item = Message> {
-    super::blocking_stream(|emit| loop {
-        std::thread::sleep(SPIN_EVERY);
-        emit(Message::Frame);
-    })
+    super::ticks(SPIN_EVERY, || Message::Frame)
 }
 
 /// The address bar, unlike a title, cannot be set by the page.
@@ -804,7 +798,9 @@ mod tests {
 
     #[test]
     fn the_panel_window_is_not_titled_like_the_app() {
-        assert_ne!(PANEL_TITLE, "Secblitz");
+        for lang in [Lang::En, Lang::Es, Lang::Fr, Lang::De, Lang::Pt, Lang::It] {
+            assert_ne!(lang.t(PANEL_TITLE), "Secblitz");
+        }
     }
 
     #[test]

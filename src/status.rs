@@ -100,10 +100,21 @@ impl Status {
 
     /// A stale or future-dated status becomes `Unknown`, so the tray never shows "protected" from old or forged data.
     pub fn fresh(mut self, now: u64) -> Self {
-        let stale = now.saturating_sub(self.t) > MAX_AGE;
-        let future = self.t.saturating_sub(now) > MAX_FUTURE;
-        if stale || future {
+        if !self.is_fresh(now) {
             self.state = State::Unknown;
+        }
+        self
+    }
+
+    fn is_fresh(&self, now: u64) -> bool {
+        now.saturating_sub(self.t) <= MAX_AGE && self.t.saturating_sub(now) <= MAX_FUTURE
+    }
+
+    /// The running monitor keeps a fresh status fresh. One that already went stale stays stale
+    /// until the app checks again, so a monitor that was off for hours cannot revive old data.
+    pub fn renewed(mut self, now: u64) -> Self {
+        if self.is_fresh(now) {
+            self.t = self.t.max(now);
         }
         self
     }
@@ -378,6 +389,20 @@ mod tests {
         let mut f = s.clone();
         f.t = 10_000;
         assert_eq!(f.fresh(10_000 - MAX_FUTURE - 1).state, State::Unknown);
+    }
+
+    #[test]
+    fn the_monitor_keeps_a_fresh_status_fresh_but_never_revives_a_stale_one() {
+        let mut s = st(State::Ok, 1, 1, &[]);
+        s.t = 10_000;
+        let later = s.clone().renewed(s.t + MAX_AGE);
+        assert_eq!(later.t, s.t + MAX_AGE);
+        assert_eq!(later.clone().fresh(s.t + 2 * MAX_AGE).state, State::Ok);
+        let stale = s.clone().renewed(s.t + MAX_AGE + 1);
+        assert_eq!(stale, s);
+        assert_eq!(stale.fresh(s.t + MAX_AGE + 1).state, State::Unknown);
+        assert_eq!(s.clone().renewed(s.t - 60), s, "never moved back");
+        assert_eq!(s.clone().renewed(s.t - MAX_FUTURE - 1), s);
     }
 
     fn st(state: State, protected: u32, total: u32, ids: &[&str]) -> Status {

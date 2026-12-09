@@ -378,6 +378,10 @@ fn readiness_refresh_blocks_only_confirmed_storage_conditions_and_never_undo() {
             journal_volume: volume(0, false),
             ..Default::default()
         },
+        Readiness {
+            journal_volume: volume(crate::model::JOURNAL_SPACE - 1, false),
+            ..Default::default()
+        },
     ] {
         let (_dir, state, mut e) = fixture(DEFENDER, json!(true));
         let audit = e.audit().unwrap();
@@ -400,6 +404,10 @@ fn readiness_refresh_blocks_only_confirmed_storage_conditions_and_never_undo() {
     }
     for readiness in [
         Readiness::default(),
+        Readiness {
+            journal_volume: volume(crate::model::JOURNAL_SPACE, false),
+            ..Default::default()
+        },
         Readiness {
             system_volume: volume(0, false),
             journal_volume: volume(1u64 << 40, false),
@@ -649,7 +657,7 @@ fn not_running_notes_for_core_protections_are_only_about_our_own_undoable_change
 }
 
 #[test]
-fn selected_exact_acl_conflict_blocks_entire_mixed_batch() {
+fn selected_exact_acl_conflict_leaves_only_that_control_and_applies_the_rest() {
     let id = "permissions.service.bits";
     let before = acl_snapshot(0x0002_0012, 1);
     let (dir, state, e) = fixture(id, before.clone());
@@ -667,11 +675,14 @@ fn selected_exact_acl_conflict_blocks_entire_mixed_batch() {
     let r = e
         .apply_selected(&[DEFENDER.into(), id.into()], |_| {})
         .unwrap();
-    assert_eq!(r.results[0].status, CheckStatus::Skipped);
+    assert_eq!(r.results[0].status, CheckStatus::Applied);
     assert_eq!(r.results[1].status, CheckStatus::Conflict);
-    assert_eq!(state.borrow().writes.len(), 1);
-    assert_eq!(e.load().unwrap().len(), 1);
-    assert_eq!(e.load().unwrap()[0].entries[0].before, before);
+    assert_eq!(state.borrow().writes.len(), 2);
+    let txs = e.load().unwrap();
+    assert_eq!(txs.len(), 2);
+    assert_eq!(txs[0].entries[0].before, before);
+    assert_eq!(txs[1].entries.len(), 1);
+    assert_eq!(txs[1].entries[0].id, DEFENDER);
 }
 
 #[test]
@@ -1789,7 +1800,7 @@ fn all_transactions_are_validated_before_any_replay() {
 
 #[test]
 fn result_storage_failure_retains_recoverable_prepare() {
-    let (dir, state, mut e) = fixture(DEFENDER, json!(true));
+    let (_dir, state, mut e) = fixture(DEFENDER, json!(true));
     let mut tx = prepare(&mut e, 1, DEFENDER, json!(true));
     e.observe(DEFENDER).unwrap();
     e.backend.write(DEFENDER, &json!(false)).unwrap();
@@ -1802,10 +1813,9 @@ fn result_storage_failure_retains_recoverable_prepare() {
             }
         )
         .is_err());
-    assert!(e.history().is_err()); // poisoned instance cannot continue
     drop(tx);
-    drop(e);
-    let mut e = reopen(&dir, &state, &[DEFENDER]);
+    assert!(e.history().unwrap()[0].ends_with(" pending"));
+    assert!(!e.storage_failed);
     assert_eq!(e.load().unwrap()[0].entries[0].state, State::Pending);
     e.revert(|_| {}).unwrap();
     assert_eq!(state.borrow().values[DEFENDER], json!(true));
@@ -1862,7 +1872,11 @@ fn append_rejects_changed_length_without_repairing_the_tail() {
             .is_err());
         assert_eq!(fs::read(&path).unwrap(), damaged);
         assert!(e.storage_failed);
-        assert!(e.apply(|_| {}).is_err());
+        let report = e.apply(|_| {}).unwrap();
+        assert!(report
+            .results
+            .iter()
+            .all(|r| r.status == CheckStatus::Pending));
         assert!(state.borrow().writes.is_empty());
     }
 }
@@ -2139,13 +2153,14 @@ fn gate_rejection_does_not_poison_journal_and_recovery_never_bypasses_it() {
     assert!(skipped
         .findings
         .iter()
-        .any(|f| f.status == CheckStatus::Pending));
+        .any(|f| f.status == CheckStatus::Info));
     assert_eq!(state.borrow().writes.len(), 1);
     drop(e);
     let mut e = reopen(&dir, &state, &[FIREWALL]);
+    assert!(!e.load().unwrap()[0].incomplete());
     assert_eq!(
         e.apply(|_| {}).unwrap().results[0].status,
-        CheckStatus::Pending
+        CheckStatus::Unchanged
     );
     assert_eq!(e.load().unwrap()[0].entries[0].before, json!("Allow"));
     state.borrow_mut().blocked = false;

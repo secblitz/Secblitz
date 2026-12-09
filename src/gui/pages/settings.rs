@@ -290,7 +290,7 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
         }
         Msg::UpdateChecked(result) => {
             state.generation = state.generation.wrapping_add(1);
-            match result {
+            let shown = match result {
                 Ok(view) => {
                     state.update = Remote::Ready(view);
                     Task::none()
@@ -299,12 +299,13 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
                     state.update = Remote::Failed;
                     toast(&message, Tone::Warn, ctx)
                 }
-            }
+            };
+            Task::batch([shown, read_again(state)])
         }
         Msg::UpdateInstalled(result) => {
             state.working = false;
             state.generation = state.generation.wrapping_add(1);
-            match result {
+            let shown = match result {
                 Ok(view) => {
                     state.update = Remote::Ready(view);
                     toast(
@@ -314,7 +315,8 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
                     )
                 }
                 Err(message) => toast(&message, Tone::Warn, ctx),
-            }
+            };
+            Task::batch([shown, read_again(state)])
         }
         Msg::Remove(m) => remove::update(&mut state.remove, m, ctx),
         Msg::SetTab(tab) => {
@@ -440,7 +442,7 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
         Msg::BackgroundDone(on, result) => {
             state.working = false;
             state.generation = state.generation.wrapping_add(1);
-            match result {
+            let shown = match result {
                 Ok(()) => {
                     state.background = Remote::Ready(on);
                     toast(
@@ -461,12 +463,13 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
                     Tone::Warn,
                     ctx,
                 ),
-            }
+            };
+            Task::batch([shown, read_again(state)])
         }
         Msg::TrayDone(on, result) => {
             state.working = false;
             state.generation = state.generation.wrapping_add(1);
-            match result {
+            let shown = match result {
                 Ok(()) if on => {
                     state.tray = true;
                     ctx.broker_task(crate::broker::Request::StartTray, |reply| {
@@ -489,15 +492,13 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
                     Tone::Warn,
                     ctx,
                 ),
-            }
+            };
+            Task::batch([shown, read_again(state)])
         }
-        Msg::TrayStarted(started) => toast(
-            if started {
-                "Secblitz now shows in the system tray."
-            } else {
-                "Secblitz will show in the system tray the next time you sign in."
-            },
-            Tone::Good,
+        Msg::TrayStarted(true) => toast("Secblitz now shows in the system tray.", Tone::Good, ctx),
+        Msg::TrayStarted(false) => toast(
+            "Secblitz will show in the system tray the next time you sign in.",
+            Tone::Neutral,
             ctx,
         ),
         Msg::ToggleTechnical => {
@@ -1029,6 +1030,16 @@ pub fn preload(state: &mut State, ctx: &mut Ctx) -> Task<Message> {
     load_task(state)
 }
 
+/// A change drops any read that was under way when it started, so a row still waiting is read again.
+fn read_again(state: &mut State) -> Task<Message> {
+    let waiting =
+        matches!(state.background, Remote::Loading) || matches!(state.update, Remote::Loading);
+    if state.working || !waiting {
+        return Task::none();
+    }
+    load_task(state)
+}
+
 fn load_task(state: &mut State) -> Task<Message> {
     state.generation = state.generation.wrapping_add(1);
     let generation = state.generation;
@@ -1157,6 +1168,55 @@ mod tests {
         assert!(has_background_extras(Os::Windows));
         assert!(!has_background_extras(Os::Linux));
         assert!(!has_background_extras(Os::Macos));
+    }
+
+    #[test]
+    fn a_change_made_while_the_page_loads_reads_the_page_again() {
+        let (app, _) = crate::gui::App::new(crate::gui::Options {
+            lang: Lang::En,
+            broker: None,
+            start: None,
+            check: false,
+        });
+        let mut ctx = app.ctx;
+        let mut state = State {
+            installed: true,
+            ..State::default()
+        };
+        let _ = load_task(&mut state);
+        let loading = state.generation;
+        let _ = update(&mut state, Msg::AskTray(true), &mut ctx);
+        let _ = update(&mut state, Msg::Confirmed, &mut ctx);
+        let _ = update(
+            &mut state,
+            Msg::Loaded {
+                generation: loading,
+                background: Ok(true),
+                update: Some(UpdateView::UpToDate),
+            },
+            &mut ctx,
+        );
+        assert_eq!(
+            state.background,
+            Remote::Loading,
+            "a read from before the change"
+        );
+        let done = update(&mut state, Msg::TrayDone(true, Err("no".into())), &mut ctx);
+        assert_eq!(done.units(), 2, "the toast and a new read");
+        let reading = state.generation;
+        let _ = update(
+            &mut state,
+            Msg::Loaded {
+                generation: reading,
+                background: Ok(true),
+                update: Some(UpdateView::UpToDate),
+            },
+            &mut ctx,
+        );
+        assert_eq!(state.background, Remote::Ready(true));
+        assert_eq!(state.update, Remote::Ready(UpdateView::UpToDate));
+        let done = update(&mut state, Msg::TrayDone(false, Err("no".into())), &mut ctx);
+        assert_eq!(done.units(), 1, "nothing left to read");
     }
 
     #[test]

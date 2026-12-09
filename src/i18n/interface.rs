@@ -170,7 +170,6 @@ pub(super) const ROWS: &[[&str; 6]] = &[
     ["Messaging", "Mensajería", "Messagerie", "Nachrichten", "Mensagens", "Messaggi"],
     ["Microsoft extras", "Extras de Microsoft", "Extras Microsoft", "Microsoft-Extras", "Extras da Microsoft", "Extra Microsoft"],
     ["Needs a restart first", "Primero necesita reiniciar", "Nécessite d’abord un redémarrage", "Braucht zuerst einen Neustart", "Precisa reiniciar primeiro", "Prima serve un riavvio"],
-    ["Needs restart", "Necesita reinicio", "Redémarrage nécessaire", "Neustart nötig", "Precisa reiniciar", "Serve un riavvio"],
     ["Needs your attention", "Necesita tu atención", "Demande votre attention", "Braucht deine Aufmerksamkeit", "Precisa da sua atenção", "Richiede la tua attenzione"],
     ["Network connection", "Conexión de red", "Connexion réseau", "Netzwerkverbindung", "Conexão de rede", "Connessione di rete"],
     ["Network settings", "Configuración de red", "Paramètres réseau", "Netzwerkeinstellungen", "Configurações de rede", "Impostazioni di rete"],

@@ -26,6 +26,7 @@ const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 const APT_GET: &str = "/usr/bin/apt-get";
 const DNF: &str = "/usr/bin/dnf";
 const INSTALL_UNIT: &str = "--unit=secblitz-update";
+const INSTALL_UNIT_NAME: &str = "secblitz-update";
 
 pub const NOT_ROOT: &str = "Secblitz's background check only runs as part of the system.";
 pub const BY_SOFTWARE_APP: &str =
@@ -38,10 +39,12 @@ pub const TIMER_FAILED: &str =
     "Secblitz could not change the background check. Try again in a moment.";
 pub const BUSY: &str = "Secblitz is already looking for updates. Try again in a moment.";
 pub const NOT_PUBLISHED: &str = "No update has been published for your computer yet.";
+pub const STATUS_FAILED: &str =
+    "Secblitz could not look up its update status. Try again in a moment.";
 const CHECK_FAILED: &str = "Update check failed";
 
 /// Every sentence this file can show a person, for the translation tests.
-pub const SENTENCES: [&str; 8] = [
+pub const SENTENCES: [&str; 9] = [
     NOT_ROOT,
     BY_SOFTWARE_APP,
     WRONG_PACKAGE,
@@ -50,6 +53,7 @@ pub const SENTENCES: [&str; 8] = [
     TIMER_FAILED,
     BUSY,
     NOT_PUBLISHED,
+    STATUS_FAILED,
 ];
 
 /// One binary serves both package kinds, so the feed is picked by the kind of system it runs on.
@@ -59,10 +63,6 @@ fn feed_for(family: Family) -> Option<&'static str> {
         Family::Fedora => Some(arch::STABLE_FEED_RPM),
         Family::Other => None,
     }
-}
-
-fn feed_missing(error: &anyhow::Error) -> bool {
-    error.downcast_ref::<FeedMissing>().is_some()
 }
 
 fn is_root() -> bool {
@@ -209,7 +209,7 @@ fn run_check(
             evaluate(sys, dir, &feed, key, time, current).map(|(_, outcome)| outcome)
         }),
     };
-    if result.is_err() {
+    if result.is_err() && !release_waiting(sys, dir, current) {
         let _ = record(
             sys,
             dir,
@@ -220,6 +220,18 @@ fn run_check(
         );
     }
     result
+}
+
+/// A newer release found by an earlier check stays on offer when a later check cannot reach the feed.
+fn release_waiting(sys: &dyn Sys, dir: &Path, current: &str) -> bool {
+    let Ok(UpdateStatus {
+        result: UpdateOutcome::Available { version },
+        ..
+    }) = read_status(sys, dir)
+    else {
+        return false;
+    };
+    matches!((stable(&version), stable(current)), (Ok(found), Ok(running)) if found > running)
 }
 
 /// Looks at the signed feed and records the result. Root only; this is what the daily timer runs.
@@ -255,7 +267,50 @@ pub fn status(sys: &dyn Sys) -> Result<UpdateStatus> {
         });
     }
     require_root()?;
-    read_status(sys, &folder()?)
+    Ok(settle_install(
+        sys,
+        read_status(sys, &folder()?)?,
+        env!("CARGO_PKG_VERSION"),
+        now()?,
+    ))
+}
+
+/// How long a started install may take to show up as a running unit.
+const INSTALL_GRACE: u64 = 120;
+
+/// The install runs on its own, so its end is read here. The new version running means it worked; a unit that stopped
+/// without it means the update is still waiting and can be tried again.
+fn settle_install(sys: &dyn Sys, status: UpdateStatus, current: &str, time: u64) -> UpdateStatus {
+    let UpdateOutcome::WorkerStarted { version } = &status.result else {
+        return status;
+    };
+    let installed =
+        matches!((stable(version), stable(current)), (Ok(new), Ok(running)) if new <= running);
+    let result = if installed {
+        UpdateOutcome::Installed {
+            version: version.clone(),
+        }
+    } else if time < status.checked_at.saturating_add(INSTALL_GRACE) || install_running(sys) {
+        return status;
+    } else {
+        UpdateOutcome::Available {
+            version: version.clone(),
+        }
+    };
+    UpdateStatus {
+        checked_at: status.checked_at,
+        result,
+    }
+}
+
+fn install_running(sys: &dyn Sys) -> bool {
+    sys.run(SYSTEMCTL, &["is-active", INSTALL_UNIT_NAME])
+        .is_ok_and(|out| {
+            matches!(
+                out.stdout.trim(),
+                "active" | "activating" | "deactivating" | "reloading"
+            )
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -567,6 +622,81 @@ mod tests {
             ok,
             UpdateOutcome::Available {
                 version: "9.0.0".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_started_install_settles_into_installed_or_waiting_again() {
+        let started = UpdateStatus {
+            checked_at: NOW,
+            result: UpdateOutcome::WorkerStarted {
+                version: "9.0.0".into(),
+            },
+        };
+        let idle = FakeSys::default();
+        idle.reply(
+            SYSTEMCTL,
+            &["is-active", INSTALL_UNIT_NAME],
+            3,
+            "inactive\n",
+        );
+        let running = FakeSys::default();
+        running.reply(SYSTEMCTL, &["is-active", INSTALL_UNIT_NAME], 0, "active\n");
+        let later = NOW + INSTALL_GRACE + 1;
+        assert_eq!(
+            settle_install(&idle, started.clone(), "9.0.0", later).result,
+            UpdateOutcome::Installed {
+                version: "9.0.0".into()
+            }
+        );
+        assert_eq!(
+            settle_install(&idle, started.clone(), "1.0.0", NOW + 5).result,
+            started.result
+        );
+        assert_eq!(
+            settle_install(&running, started.clone(), "1.0.0", later).result,
+            started.result
+        );
+        let failed = settle_install(&idle, started.clone(), "1.0.0", later);
+        assert_eq!(failed.checked_at, NOW);
+        assert_eq!(
+            failed.result,
+            UpdateOutcome::Available {
+                version: "9.0.0".into()
+            }
+        );
+        let other = UpdateStatus {
+            checked_at: NOW,
+            result: UpdateOutcome::UpToDate,
+        };
+        assert_eq!(
+            settle_install(&FakeSys::default(), other, "1.0.0", later).result,
+            UpdateOutcome::UpToDate
+        );
+    }
+
+    #[test]
+    fn a_failed_check_keeps_a_newer_release_found_earlier() {
+        let sys = FakeSys::default();
+        let dir = Path::new("/state/Updates");
+        let (feed, key) = signed_feed("9.0.0", ".deb", body());
+        run_check(&sys, dir, Ok(feed), &key, NOW, "1.0.0").unwrap();
+        let offline = || Err(anyhow::anyhow!("Manifest HTTP request failed"));
+        assert!(run_check(&sys, dir, offline(), &key, NOW + 60, "1.0.0").is_err());
+        let saved = read_status(&sys, dir).unwrap();
+        assert_eq!(saved.checked_at, NOW);
+        assert_eq!(
+            saved.result,
+            UpdateOutcome::Available {
+                version: "9.0.0".into()
+            }
+        );
+        assert!(run_check(&sys, dir, offline(), &key, NOW + 60, "9.0.0").is_err());
+        assert_eq!(
+            read_status(&sys, dir).unwrap().result,
+            UpdateOutcome::Failed {
+                reason: CHECK_FAILED.into()
             }
         );
     }

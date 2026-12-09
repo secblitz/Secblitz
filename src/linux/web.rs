@@ -13,7 +13,8 @@ use crate::filter::config::{
 };
 use crate::filter::control::{
     self, allowed_config, allowed_once_config, disallowed_config, paused_config,
-    paused_until_restart_config, resumed_config, Desired, ServiceState, ALLOWED_FULL, NOT_A_SITE,
+    paused_until_restart_config, resumed_config, switched_config, Desired, ServiceState,
+    ALLOWED_FULL, NOT_A_SITE,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -50,7 +51,8 @@ const START_LIMIT: Duration = Duration::from_secs(10);
 pub const NOT_AVAILABLE: &str = "Web protection is not available on this computer, because it does not use the usual way of looking up websites. Nothing was changed.";
 pub const COULD_NOT_START: &str =
     "Web protection could not start. Try again in a moment, and if it keeps failing, leave it off.";
-pub const COULD_NOT_SAVE: &str = "Secblitz could not save the web protection settings. Turn web protection on first, then try again.";
+pub const COULD_NOT_SAVE: &str =
+    "Secblitz could not save the web protection settings. Try again in a moment.";
 pub const ENCRYPTED_DNS_LEFT_TO_WEB: &str = "Web protection looks up websites for this computer, and its private lookups option sends them encrypted, so Secblitz leaves this alone.";
 
 /// Every sentence this feature shows that is not already translated elsewhere, for the translation tests.
@@ -224,9 +226,15 @@ fn read_json<T: serde::de::DeserializeOwned>(
 }
 
 fn load_config(sys: &dyn Sys) -> Config {
-    read_json::<Config>(sys, &config_path(), config::MAX_CONFIG)
-        .map(Config::sanitized)
-        .unwrap_or_default()
+    read_config(sys).unwrap_or_default()
+}
+
+/// Like `config::read_config`: only a missing file means everything off.
+fn read_config(sys: &dyn Sys) -> Result<Config> {
+    match sys.read(&config_path())? {
+        Some(bytes) => config::parse_config(&bytes),
+        None => Ok(Config::default()),
+    }
 }
 
 fn load_status(sys: &dyn Sys) -> Option<Status> {
@@ -439,9 +447,16 @@ fn stop_service(sys: &dyn Sys) -> Result<()> {
     Ok(())
 }
 
+/// systemd makes the folder when the filter first starts. A site allowed before that needs it made here, and systemd
+/// hands it to the filter's account at that first start.
 fn save_config(sys: &dyn Sys, new: &Config) -> Result<()> {
     let bytes = config::config_bytes(new)?;
-    sys.write_atomic(&config_path(), &bytes, 0o644)
+    sys.run(MKDIR, &["-p", "-m", "0700", DIR])
+        .and_then(|out| {
+            anyhow::ensure!(out.success(), "mkdir {DIR} failed: {}", out.stderr.trim());
+            Ok(())
+        })
+        .and_then(|()| sys.write_atomic(&config_path(), &bytes, 0o644))
         .map_err(|error| {
             eprintln!("Could not save the web protection settings: {error:#}");
             plain(COULD_NOT_SAVE)
@@ -451,16 +466,26 @@ fn save_config(sys: &dyn Sys, new: &Config) -> Result<()> {
 /// Saves the switches and starts or stops the filter to match. Turning off takes the lookup setting away first, so
 /// lookups never point at a stopped filter.
 pub fn apply(sys: &dyn Sys, new: Config, now: impl Fn() -> u64) -> Result<()> {
-    let new = new.sanitized();
+    let new = match read_config(sys) {
+        Ok(saved) => switched_config(saved, new),
+        Err(_) => new,
+    }
+    .sanitized();
     if new.needs_service() {
         if !resolver_in_use(sys) {
             return Err(plain(NOT_AVAILABLE));
         }
+        let was_running = service_state(sys) == ServiceState::Running;
         if let Err(error) = start_service(sys) {
             let _ = stop_service(sys);
             return Err(error);
         }
-        save_config(sys, &new)?;
+        if let Err(error) = save_config(sys, &new) {
+            if !was_running {
+                let _ = stop_service(sys);
+            }
+            return Err(error);
+        }
         wait_until_listening(sys, &now);
         reconcile(sys, service_state(sys), now())?;
         settle(sys);
@@ -475,7 +500,7 @@ pub fn apply(sys: &dyn Sys, new: Config, now: impl Fn() -> u64) -> Result<()> {
 }
 
 fn rewrite(sys: &dyn Sys, edit: impl FnOnce(Config) -> Result<Config>, now: u64) -> Result<()> {
-    let edited = edit(load_config(sys))?;
+    let edited = edit(read_config(sys)?)?;
     let edited = edited.without_expired(now).unwrap_or(edited);
     save_config(sys, &edited)?;
     settle(sys);

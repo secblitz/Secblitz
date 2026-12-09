@@ -7,6 +7,7 @@ use crate::gui::widgets::{self, anim, ButtonKind};
 use crate::gui::{blocking, Ctx, Helper, Message};
 use iced::widget::{column, container, row, space};
 use iced::{Alignment, Element, Task};
+use secblitz::os::Os;
 
 type El<'a> = Element<'a, Message>;
 
@@ -32,18 +33,25 @@ pub const QUESTIONS: [(&str, &str); 8] = [
         "Web protection may have blocked it. Open Web protection and look under Recent blocks. Choose Let me through once to open that site for 10 minutes. To switch protection off for a while, choose Pause web protection.",
     ),
     (
-        "Why did a warning appear over my browser?",
+        BROWSER_WARNING,
         "Web protection stopped a site that looks dangerous or like a scam. Choose Go back to leave it. Choose Let me through once only if you are sure it is safe.",
     ),
     (
-        "How do I stop background checks or the icon near the clock?",
-        "Open Settings and stay on General. Turn off Check my computer automatically to stop background checks. Turn off System tray icon to hide the small shield near the clock.",
+        crate::app::os_text::HELP_STOP_QUESTION,
+        crate::app::os_text::HELP_STOP_ANSWER,
     ),
     (
         "How do I remove Secblitz?",
         "Open Settings, General, and choose Remove Secblitz. You decide whether your computer stays as it is now or Secblitz puts everything back the way it was first.",
     ),
 ];
+
+const BROWSER_WARNING: &str = "Why did a warning appear over my browser?";
+
+/// The warning over the browser is shown by the tray, which only Windows has.
+fn asked_on(os: Os, question: &str) -> bool {
+    question != BROWSER_WARNING || os == Os::Windows
+}
 
 const GOES_IN: [&str; 6] = [
     crate::app::os_text::HELP_VERSIONS,
@@ -244,10 +252,11 @@ pub fn questions<'a>(state: &State, ctx: &'a Ctx) -> El<'a> {
     let rows = QUESTIONS
         .iter()
         .enumerate()
+        .filter(|(_, (question, _))| asked_on(Os::CURRENT, question))
         .map(|(i, (question, answer))| {
             widgets::collapsible(
                 p,
-                ctx.t(question),
+                ctx.t(crate::app::os_text::here(question)),
                 None,
                 state.is_open(i),
                 wrap(Msg::Toggle(i)),
@@ -462,6 +471,27 @@ mod tests {
         s.sheet = Sheet::Saved("x.zip".to_owned());
         assert!(s.escape());
         assert_eq!(s.sheet, Sheet::Closed);
+    }
+
+    #[test]
+    fn the_browser_warning_question_is_only_asked_on_windows() {
+        assert!(asked_on(Os::Windows, BROWSER_WARNING));
+        assert!(!asked_on(Os::Linux, BROWSER_WARNING));
+        for (question, _) in QUESTIONS.iter().filter(|(q, _)| *q != BROWSER_WARNING) {
+            assert!(asked_on(Os::Linux, question), "{question}");
+        }
+    }
+
+    #[test]
+    fn linux_help_never_mentions_the_tray_or_windows() {
+        for (question, answer) in QUESTIONS.iter().filter(|(q, _)| asked_on(Os::Linux, q)) {
+            for text in [question, answer] {
+                let line = crate::app::os_text::text(Os::Linux, text);
+                for word in ["Windows", "tray", "clock", "Microsoft"] {
+                    assert!(!line.contains(word), "{line}");
+                }
+            }
+        }
     }
 
     #[test]

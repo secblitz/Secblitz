@@ -76,7 +76,7 @@ mod real {
         }
     }
 
-    /// One answer per item, as the helper gives them. If the helper cannot be reached, every item that got no answer gets the reason.
+    /// One answer per item, as the helper gives them. Every item that got no answer gets the reason, so none waits for ever.
     pub fn machine(items: Vec<Item>, delete: bool) -> impl Stream<Item = (Item, Outcome)> {
         blocking_stream(move |emit: &dyn Fn((Item, Outcome))| {
             let mut transport = DbusTransport::system();
@@ -90,11 +90,23 @@ mod real {
             } else {
                 cleanup::measure(&mut transport, &items, &mut on)
             };
-            if let Err(error) = result {
-                let reason = plain(&error);
-                for item in items.iter().filter(|i| !answered.contains(i)) {
-                    emit((*item, Err(reason.clone())));
+            let missing: Vec<Item> = items
+                .iter()
+                .copied()
+                .filter(|i| !answered.contains(i))
+                .collect();
+            if missing.is_empty() {
+                return;
+            }
+            let reason = match result {
+                Ok(()) => {
+                    eprintln!("The helper gave no answer for {missing:?}");
+                    space::CANNOT_CLEAN.to_owned()
                 }
+                Err(error) => plain(&error),
+            };
+            for item in missing {
+                emit((item, Err(reason.clone())));
             }
         })
     }

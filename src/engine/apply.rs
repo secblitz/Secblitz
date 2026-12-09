@@ -101,20 +101,6 @@ impl Engine {
         self.settle_restoring(&mut transactions, selected)?;
         self.close_finished(&mut transactions)?;
         let mut owned = self.observe_owned(&transactions, &controls, selected.is_some())?;
-        if owned
-            .done
-            .iter()
-            .any(|r| r.status != CheckStatus::Unchanged)
-        {
-            report.skip_all(
-                &controls,
-                &mut owned.done,
-                "Selected batch blocked by an owned control conflict or probe failure",
-                &mut callback,
-            );
-            report.findings = self.findings();
-            return Ok(report);
-        }
         let readiness = self.readiness(&mut callback);
         let blocked = readiness.blocks_repairs();
         report.readiness = Some(readiness);

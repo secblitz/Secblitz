@@ -168,7 +168,12 @@ pub fn save(prefs: &Prefs) -> anyhow::Result<()> {
 fn write_to(path: &Path, prefs: &Prefs) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec_pretty(prefs)?;
     let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, bytes)?;
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
     std::fs::rename(&temp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&temp);
     })?;
@@ -183,9 +188,9 @@ pub fn tray_command(exe: &Path) -> String {
     format!("\"{}\" tray", exe.display())
 }
 
-/// The running exe, but only when it is the installed copy
-/// (`%ProgramFiles%\Secblitz\secblitz.exe`). A copy elsewhere must never
-/// become a logon autostart target.
+/// The running exe, but only when it is the installed copy: the one in the
+/// install folder on Windows, the packaged one on Linux. A copy elsewhere must
+/// never become a logon autostart target.
 pub fn installed_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     #[cfg(windows)]
@@ -194,19 +199,15 @@ pub fn installed_exe() -> Option<PathBuf> {
         crate::service::trusted_status_dir()?;
         Some(exe)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
-        let base = std::env::var_os("ProgramFiles")?;
-        let expected = Path::new(&base).join("Secblitz").join("secblitz.exe");
-        same_path(&exe, &expected).then_some(exe)
+        (exe == Path::new("/usr/bin/secblitz")).then_some(exe)
     }
-}
-
-#[cfg_attr(windows, allow(dead_code))]
-fn same_path(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy()
-        .replace('/', "\\")
-        .eq_ignore_ascii_case(&b.to_string_lossy().replace('/', "\\"))
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = exe;
+        None
+    }
 }
 
 pub fn tray_enabled() -> bool {
@@ -624,17 +625,5 @@ mod tests {
     fn tray_command_quotes_the_exe_and_uses_only_the_tray_word() {
         let c = tray_command(Path::new(r"C:\Program Files\Secblitz\secblitz.exe"));
         assert_eq!(c, r#""C:\Program Files\Secblitz\secblitz.exe" tray"#);
-    }
-
-    #[test]
-    fn path_comparison_ignores_case_and_slashes() {
-        assert!(same_path(
-            Path::new(r"C:\Program Files\Secblitz\secblitz.exe"),
-            Path::new("c:/program files/secblitz/SECBLITZ.EXE")
-        ));
-        assert!(!same_path(
-            Path::new(r"C:\Users\x\Downloads\secblitz.exe"),
-            Path::new(r"C:\Program Files\Secblitz\secblitz.exe")
-        ));
     }
 }

@@ -29,7 +29,7 @@ use theme::{Palette, Tone};
 
 use persist::{forget_check, persist, Cache};
 pub use persist::{save_prefs, wait_persisted};
-pub use tasks::{blocking, blocking_stream};
+pub use tasks::{blocking, blocking_stream, ticks};
 use window::{match_title_bar, window_icon};
 
 #[derive(Debug, Clone)]
@@ -37,6 +37,7 @@ pub struct Options {
     pub lang: Lang,
     pub broker: Option<String>,
     pub start: Option<Page>,
+    pub check: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -204,7 +205,11 @@ impl Ctx {
     /// Settings pages and web links can open: through the helper, or directly
     /// when this account has no normal rights to open them with.
     pub fn can_open_pages(&self) -> bool {
-        self.helper != Helper::Reopen
+        self.helper != Helper::Reopen || self.opens_pages_itself()
+    }
+    /// Off Windows the window already runs with the person's own rights.
+    fn opens_pages_itself(&self) -> bool {
+        cfg!(target_os = "linux") || self.helper == Helper::NotOnThisAccount
     }
 
     pub fn broker_task(
@@ -214,7 +219,7 @@ impl Ctx {
     ) -> Task<Message> {
         let Some(client) = self.broker.clone() else {
             return match request.page() {
-                Some(action) if self.helper == Helper::NotOnThisAccount => Task::perform(
+                Some(action) if self.opens_pages_itself() => Task::perform(
                     blocking(move || {
                         secblitz::actions::run(action)
                             .map(|_| crate::broker::Reply::Done)
@@ -303,6 +308,8 @@ pub enum Message {
     AppAccess(app_access::Msg),
     PageOpened(crate::guide::Page, bool),
     WindowFocus(bool),
+    /// The settings the monitor saw switched back, read when the window got the focus.
+    SwitchedBack(Option<Vec<String>>),
     OpenRequested(String),
     Welcome(welcome::Msg),
 }
@@ -384,11 +391,11 @@ pub struct App {
 
 impl App {
     /// A setting the monitor saw switched back after the result on screen was made.
-    fn switched_back_unseen(&mut self) -> bool {
-        let (Some(report), Some(status)) = (&self.ctx.report, secblitz::status::read()) else {
+    fn switched_back_unseen(&mut self, reverted: &[String]) -> bool {
+        let Some(report) = &self.ctx.report else {
             return false;
         };
-        let missed = app::last_check::missed_switch_backs(report, &status.reverted);
+        let missed = app::last_check::missed_switch_backs(report, reverted);
         let unseen = missed
             .iter()
             .any(|id| !self.switch_backs_seen.contains(*id));
@@ -483,7 +490,7 @@ impl App {
             cfg!(test) || used_before,
             prefs.welcome_seen,
             has_history,
-            report.is_some(),
+            report.is_some() && !options.check,
         );
         let ctx = Ctx {
             lang,
@@ -672,9 +679,11 @@ impl App {
                 self.update(Message::Fixes(fixes::Msg::FocusUndo)),
             ]),
             Message::CloseRequested(id) => {
-                // A fix, undo, removal or repair must not be cut off halfway.
-                if self.ctx.busy {
-                    Task::none()
+                // A fix, undo, removal or repair must not be cut off halfway,
+                // unless the job broke off and will never finish.
+                if self.ctx.busy && !tasks::broke_off() {
+                    let text = self.ctx.t(STILL_CHANGING);
+                    self.update(Message::Toast(text, Tone::Neutral))
                 } else {
                     iced::window::close(id)
                 }
@@ -772,9 +781,21 @@ impl App {
             }
             Message::WindowFocus(focused) => {
                 self.focused = focused;
-                let idle = self.ctx.checking.is_none() && !self.ctx.busy && self.may_check;
-                let recheck = self.recheck.focus(focused, std::time::Instant::now(), idle);
-                if recheck || (focused && idle && self.switched_back_unseen()) {
+                let idle = self.idle();
+                if self.recheck.focus(focused, std::time::Instant::now(), idle) {
+                    self.update(Message::CheckNow)
+                } else if focused && idle && self.ctx.report.is_some() {
+                    Task::perform(
+                        blocking(|| secblitz::status::read().map(|s| s.reverted)),
+                        Message::SwitchedBack,
+                    )
+                } else {
+                    Task::none()
+                }
+            }
+            Message::SwitchedBack(reverted) => {
+                let reverted = reverted.unwrap_or_default();
+                if self.idle() && self.switched_back_unseen(&reverted) {
                     self.update(Message::CheckNow)
                 } else {
                     Task::none()
@@ -789,6 +810,12 @@ impl App {
                 });
                 if page.is_empty() {
                     show
+                } else if page.eq_ignore_ascii_case(crate::launcher::OPEN_CHECK) {
+                    Task::batch([
+                        show,
+                        self.update(Message::Navigate(Page::Home)),
+                        self.update(Message::CheckIfAgreed),
+                    ])
                 } else {
                     Task::batch([
                         show,
@@ -861,7 +888,7 @@ impl App {
                 if matches!(m, history::Msg::Loaded(..)) {
                     self.flight[WARM_HISTORY] = false;
                 }
-                history::update(&mut self.history, m, &mut self.ctx)
+                history::update(&mut self.history, m)
             }
             Message::Settings(m) => {
                 if matches!(m, settings::Msg::Loaded { .. }) {
@@ -872,6 +899,11 @@ impl App {
             Message::Recovery(m) => recovery::update(m, &mut self.ctx),
             Message::AppAccess(m) => app_access::update(&mut self.app_access, m, &mut self.ctx),
         }
+    }
+
+    /// Nothing is running, and the person has agreed to checks.
+    fn idle(&self) -> bool {
+        self.ctx.checking.is_none() && !self.ctx.busy && self.may_check
     }
 
     fn on_worker(&mut self, event: worker::Event) -> Task<Message> {
@@ -939,7 +971,7 @@ impl App {
             }
             E::Recovered(Err(_)) => {
                 recovery::failed(&mut self.ctx);
-                let text = self.ctx.t(recovery::FAILED);
+                let text = self.ctx.t(crate::app::os_text::here(recovery::FAILED));
                 extra = self.update(Message::Toast(text, Tone::Warn));
             }
             E::Progress { phase, id, status } => {
@@ -1011,17 +1043,13 @@ impl App {
     }
 
     fn record_recovery(&mut self) {
-        let Some(dir) = self.ctx.state_dir.clone() else {
-            return;
-        };
         let entry = self.entry(
             app::history::now(),
             app::history::Kind::Recovery,
             &Score::default(),
             0,
         );
-        let _ = app::history::record(&dir, &entry);
-        forget_check(Some(dir));
+        persist::record_and_forget(self.ctx.state_dir.clone(), entry);
     }
 
     fn assessed(&mut self, outcome: &worker::Outcome, kind: app::history::Kind, n: usize) {
@@ -1032,6 +1060,7 @@ impl App {
                 self.ctx.report = Some(report.clone());
                 self.ctx.check_error = None;
                 self.ctx.checked_at = Some(now);
+                fixes::sync(&mut self.fixes, &self.ctx);
                 let score = Score::of(report);
                 let entry = (!operation || n > 0).then(|| self.entry(now, kind, &score, n));
                 let cache = match &self.user {
@@ -1617,6 +1646,9 @@ fn start_fresh_on_linux() -> anyhow::Result<()> {
 /// Pages asked for by a second start, read on their own thread so the window
 /// only wakes when there is one.
 fn open_requests() -> Subscription<Message> {
+    if !app::open_request::can_arrive() {
+        return Subscription::none();
+    }
     Subscription::run(|| {
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
@@ -1646,6 +1678,8 @@ const WARM_SETTINGS: usize = 2;
 
 const PAGE_MAX_WIDTH: f32 = 960.0;
 const TOAST_SECONDS: u64 = 4;
+const STILL_CHANGING: &str =
+    "Secblitz is still making changes. You can close it when they're done.";
 
 pub fn status_of(report: &Report, score: &Score, now: u64) -> secblitz::status::Status {
     let attention: Vec<String> = app::score::to_check_ids(report)

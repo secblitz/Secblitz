@@ -26,7 +26,8 @@ fn facts() -> Facts {
     Facts {
         at: 1_791_556_200,
         version: "1.0.0".into(),
-        windows: "Windows 11 Pro, version 24H2, build 26100, processor AMD64".into(),
+        os: Os::Windows,
+        system: "Windows 11 Pro, version 24H2, build 26100, processor AMD64".into(),
         language: "en".into(),
         theme: "light".into(),
         installed: true,
@@ -267,6 +268,87 @@ fn about_names_the_version_and_how_it_runs() {
 }
 
 #[test]
+fn about_on_linux_never_says_windows_or_tray() {
+    let mut f = facts();
+    f.os = Os::Linux;
+    f.system = "Fedora Linux 44 (Workstation Edition), processor x86_64".into();
+    let text = about(&f);
+    assert!(text.contains("System: Fedora Linux 44 (Workstation Edition), processor x86_64"));
+    assert!(text.contains("Automatic update checks: on"));
+    assert!(!text.contains("Windows"), "{text}");
+    assert!(!text.contains("tray"), "{text}");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_linux_system_line_comes_from_os_release() {
+    assert_eq!(
+        system_line(
+            "NAME=\"Fedora Linux\"\nVERSION_ID=44\nPRETTY_NAME=\"Fedora Linux 44 (Workstation Edition)\"\n",
+            "x86_64"
+        ),
+        "Fedora Linux 44 (Workstation Edition), processor x86_64"
+    );
+    assert_eq!(
+        system_line("NAME=Debian\nVERSION_ID='13'\n", "aarch64"),
+        "Debian 13, processor aarch64"
+    );
+    assert_eq!(
+        system_line("", "x86_64"),
+        "Linux (unknown version), processor x86_64"
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_linux_downloads_folder_follows_the_desktop_setting() {
+    let home = Path::new("/home/ana");
+    let dirs =
+        "# comment\nXDG_DESKTOP_DIR=\"$HOME/Escritorio\"\nXDG_DOWNLOAD_DIR=\"$HOME/Descargas\"\n";
+    assert_eq!(
+        xdg_downloads(dirs, home),
+        Some(PathBuf::from("/home/ana/Descargas"))
+    );
+    assert_eq!(
+        xdg_downloads("XDG_DOWNLOAD_DIR=\"/data/dl\"", home),
+        Some(PathBuf::from("/data/dl"))
+    );
+    assert_eq!(xdg_downloads("XDG_DOWNLOAD_DIR=\"$HOME/\"", home), None);
+    assert_eq!(xdg_downloads("XDG_DOWNLOAD_DIR=\"dl\"", home), None);
+    assert_eq!(xdg_downloads("XDG_DOWNLOAD_DIR=\"$HOME/../x\"", home), None);
+    assert_eq!(xdg_downloads("XDG_MUSIC_DIR=\"$HOME/Music\"", home), None);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_default_linux_host_name_is_not_hidden() {
+    assert!(!personal_host("fedora"));
+    assert!(!personal_host("localhost.localdomain"));
+    assert!(personal_host("anas-laptop"));
+}
+
+#[test]
+fn linux_paths_and_names_are_hidden() {
+    let r = Redactor::new("ana", "anas-laptop").and_user("Ana Souza");
+    let text =
+        r.clean("Could not open /home/ana/.config/secblitz/x.json for Ana Souza on anas-laptop");
+    assert_eq!(
+        text,
+        "Could not open /home/[user]/.config/secblitz/x.json for [user] on [computer]"
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_record_not_collected_does_not_read_like_an_error() {
+    let mut f = facts();
+    f.changes = Changes::NotCollected;
+    let text = changes_text(&f);
+    assert!(text.contains("Not collected"));
+    assert!(!text.contains("could not"));
+}
+
+#[test]
 fn history_changes_and_apps_say_what_they_hold() {
     let f = facts();
     let history = history_text(&f);
@@ -360,11 +442,6 @@ fn the_file_name_has_the_local_date_and_minute() {
             "Secblitz-support-{}.zip",
             local_minute(1_791_556_200, "-", "")
         )
-    );
-    #[cfg(not(windows))]
-    assert_eq!(
-        file_name(1_791_556_200),
-        "Secblitz-support-2026-10-09-1430.zip"
     );
 }
 

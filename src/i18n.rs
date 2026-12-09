@@ -27,6 +27,9 @@ mod linux_web;
 mod maintenance;
 mod results;
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
     En,
@@ -63,8 +66,36 @@ impl Lang {
         }
         #[cfg(not(windows))]
         {
-            Self::En
+            Self::from_locale(|name| std::env::var(name).ok())
         }
+    }
+    /// The language gettext would pick: `LANGUAGE` first unless the locale is plain C, then `LC_ALL`, `LC_MESSAGES`
+    /// and `LANG`.
+    #[cfg(any(not(windows), test))]
+    fn from_locale(var: impl Fn(&str) -> Option<String>) -> Self {
+        let set = |name: &str| var(name).filter(|v| !v.is_empty());
+        let locale = set("LC_ALL")
+            .or_else(|| set("LC_MESSAGES"))
+            .or_else(|| set("LANG"));
+        let plain_c = locale
+            .as_deref()
+            .is_some_and(|l| l == "C" || l == "POSIX" || l.starts_with("C."));
+        if plain_c {
+            return Self::En;
+        }
+        let language = set("LANGUAGE").unwrap_or_default();
+        language
+            .split(':')
+            .map(str::to_owned)
+            .chain(locale)
+            .find_map(|wanted| {
+                let code = wanted
+                    .split(['_', '.', '@', '-'])
+                    .next()?
+                    .to_ascii_lowercase();
+                Self::parse(&code)
+            })
+            .unwrap_or(Self::En)
     }
     #[cfg(any(windows, test))]
     fn from_windows_language(id: u16) -> Self {
@@ -78,11 +109,11 @@ impl Lang {
         }
     }
     pub fn t(self, source: &str) -> String {
-        if let Some(row) = maintenance_rows().find(|row| row[0] == source) {
+        if let Some(row) = maintenance_index().get(source) {
             return row[self as usize].to_owned();
         }
-        text_rows()
-            .find(|row| row[0] == source)
+        text_index()
+            .get(source)
             .map_or_else(|| source.to_owned(), |row| self.translation(row).to_owned())
     }
     #[cfg_attr(not(test), allow(dead_code))]
@@ -134,10 +165,7 @@ impl Lang {
 
     fn translation(self, row: &[&'static str; 5]) -> &'static str {
         if self == Self::It {
-            italian::ROWS
-                .iter()
-                .find(|entry| entry[0] == row[0])
-                .map_or(row[0], |entry| entry[1])
+            italian_index().get(row[0]).copied().unwrap_or(row[0])
         } else {
             row[self as usize]
         }
@@ -186,6 +214,32 @@ fn text_rows() -> impl Iterator<Item = &'static [&'static str; 5]> + Clone {
     TEXT_PARTS.iter().flat_map(|part| part.iter())
 }
 
+type Index<T> = HashMap<&'static str, T>;
+
+/// Rows by English source, built once: the screen looks up hundreds of texts on every redraw.
+fn index<T>(rows: impl Iterator<Item = (&'static str, T)>) -> Index<T> {
+    let mut index = HashMap::new();
+    for (key, row) in rows {
+        index.entry(key).or_insert(row);
+    }
+    index
+}
+
+fn maintenance_index() -> &'static Index<&'static [&'static str; 6]> {
+    static INDEX: OnceLock<Index<&'static [&'static str; 6]>> = OnceLock::new();
+    INDEX.get_or_init(|| index(maintenance_rows().map(|row| (row[0], row))))
+}
+
+fn text_index() -> &'static Index<&'static [&'static str; 5]> {
+    static INDEX: OnceLock<Index<&'static [&'static str; 5]>> = OnceLock::new();
+    INDEX.get_or_init(|| index(text_rows().map(|row| (row[0], row))))
+}
+
+fn italian_index() -> &'static Index<&'static str> {
+    static INDEX: OnceLock<Index<&'static str>> = OnceLock::new();
+    INDEX.get_or_init(|| index(italian::ROWS.iter().map(|[key, it]| (*key, *it))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,8 +286,6 @@ mod tests {
         }
     }
 
-    const GUI_FIRST_KEY: &str = "1 important update is ready to install.";
-
     fn placeholders(s: &str) -> Vec<&str> {
         let mut found: Vec<&str> = s
             .match_indices('{')
@@ -245,11 +297,7 @@ mod tests {
 
     #[test]
     fn every_gui_key_has_all_five_translations() {
-        let gui: Vec<_> = maintenance_rows()
-            .skip_while(|row| row[0] != GUI_FIRST_KEY)
-            .collect();
-        assert!(gui.len() > 400, "GUI catalog unexpectedly small");
-        for row in gui {
+        for row in maintenance_rows() {
             for lang in [Lang::Es, Lang::Fr, Lang::De, Lang::Pt, Lang::It] {
                 let text = row[lang as usize];
                 assert!(!text.trim().is_empty(), "{:?} empty for {:?}", lang, row[0]);
@@ -308,12 +356,12 @@ mod tests {
 
     #[test]
     fn literal_gui_keys_are_in_the_catalog() {
-        let sources = rust_sources(&["gui", "tray"]);
-        const UNTRANSLATED: &[&str] = &["Secblitz"];
+        let sources = rust_sources(&["gui.rs", "gui", "tray"]);
+        const UNTRANSLATED: &[&str] = &["Secblitz", "example.com"];
         let known: std::collections::HashSet<_> = all_keys().collect();
         let mut missing = Vec::new();
         for (file, text) in &sources {
-            let code = text.split("#[cfg(test)]").next().unwrap_or(text);
+            let code = without_test_modules(text);
             let mut rest = code;
             while let Some(i) = rest.find(".t(\"") {
                 rest = &rest[i + 4..];
@@ -328,6 +376,68 @@ mod tests {
                 }
             }
         }
+        assert!(missing.is_empty(), "untranslated GUI keys: {missing:#?}");
+    }
+
+    /// The source up to its first test module; a `#[cfg(test)]` on a single item does not end it.
+    fn without_test_modules(text: &str) -> &str {
+        text.match_indices("#[cfg(test)]\nmod ")
+            .find(|(at, _)| {
+                text[*at..]
+                    .lines()
+                    .nth(1)
+                    .is_some_and(|line| line.ends_with('{'))
+            })
+            .map_or(text, |(at, _)| &text[..at])
+    }
+
+    /// Keys kept in a constant or handed out by a `*_key` function never pass `.t("` in the
+    /// source, so the test above cannot see them.
+    #[test]
+    fn keys_held_in_constants_and_key_functions_are_in_the_catalog() {
+        let known: std::collections::HashSet<_> = all_keys().collect();
+        let prose = |text: &str| {
+            text.contains(' ')
+                && text.starts_with(|c: char| c.is_ascii_uppercase())
+                && text
+                    .split(|c: char| !c.is_ascii_alphabetic())
+                    .any(|word| word.len() >= 3)
+        };
+        let mut missing = Vec::new();
+        let mut checked = 0;
+        for (file, text) in rust_sources(&["gui.rs", "gui", "tray"]) {
+            let code = without_test_modules(&text);
+            let mut keys = Vec::new();
+            for (at, _) in code.match_indices("const ") {
+                let head = &code[at..];
+                let line_end = head.find(";\n").unwrap_or(head.len());
+                let declaration = &head[..line_end];
+                if declaration.contains(": &str =") || declaration.contains(": &'static str =") {
+                    keys.extend(literals(declaration).into_iter().take(1));
+                }
+            }
+            for (at, _) in code.match_indices("_key(") {
+                let head = &code[at..];
+                if !code[..at].ends_with(|c: char| c.is_ascii_lowercase())
+                    || !code[..at].rsplit('\n').next().unwrap_or("").contains("fn ")
+                {
+                    continue;
+                }
+                let end = head.find("\n}\n").unwrap_or(head.len());
+                keys.extend(literals(&head[..end]));
+            }
+            for key in keys {
+                let key = key.replace("\\\"", "\"");
+                if !prose(&key) {
+                    continue;
+                }
+                checked += 1;
+                if !known.contains(key.as_str()) {
+                    missing.push(format!("{file}: {key}"));
+                }
+            }
+        }
+        assert!(checked > 50, "found only {checked} keys");
         assert!(missing.is_empty(), "untranslated GUI keys: {missing:#?}");
     }
 
@@ -435,6 +545,40 @@ mod tests {
             assert_eq!(Lang::from_windows_language(id), Lang::It);
         }
         assert_eq!(Lang::from_windows_language(0x0411), Lang::En);
+    }
+
+    #[test]
+    fn linux_locale_settings_pick_the_language_gettext_would() {
+        let with = |pairs: &[(&str, &str)]| {
+            let pairs: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            Lang::from_locale(move |name| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone())
+            })
+        };
+        assert_eq!(with(&[("LANG", "pt_BR.UTF-8")]), Lang::Pt);
+        assert_eq!(with(&[("LANG", "de_DE@euro")]), Lang::De);
+        assert_eq!(
+            with(&[("LANG", "fr_FR.UTF-8"), ("LC_MESSAGES", "it_IT.UTF-8")]),
+            Lang::It
+        );
+        assert_eq!(
+            with(&[("LANG", "fr_FR.UTF-8"), ("LC_ALL", "es_ES.UTF-8")]),
+            Lang::Es
+        );
+        assert_eq!(
+            with(&[("LANG", "de_DE.UTF-8"), ("LANGUAGE", "nl:fr:en")]),
+            Lang::Fr
+        );
+        assert_eq!(with(&[("LANG", "de_DE.UTF-8"), ("LANGUAGE", "")]), Lang::De);
+        assert_eq!(with(&[("LANG", "C.UTF-8"), ("LANGUAGE", "fr")]), Lang::En);
+        assert_eq!(with(&[("LANG", "ja_JP.UTF-8")]), Lang::En);
+        assert_eq!(with(&[]), Lang::En);
     }
 
     #[test]

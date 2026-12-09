@@ -722,7 +722,7 @@ mod selective {
     #[test]
     fn a_whole_batch_undo_still_records_its_intent_before_the_final_read() {
         let (dir, state, mut e) = two_batches();
-        let at = state.borrow().observe_count + 2;
+        let at = state.borrow().observe_count + 3;
         state.borrow_mut().drift_at = Some((at, json!("NotConfigured")));
         let report = e.revert(|_| {}).unwrap();
         assert_eq!(status(&report, Z), CheckStatus::Conflict);

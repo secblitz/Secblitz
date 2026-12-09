@@ -1125,7 +1125,7 @@ mod tests {
         assert!(elevate(&[]).is_err());
         // A machine with Secblitz installed has the real private folder, which is rightly trusted.
         #[cfg(unix)]
-        let installed = std::path::Path::new(unix::state_path()).exists();
+        let installed = std::path::Path::new(unix::LINUX_STATE).exists();
         #[cfg(not(unix))]
         let installed = false;
         assert!(installed || state_dir().is_err());

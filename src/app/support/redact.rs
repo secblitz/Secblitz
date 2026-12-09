@@ -72,17 +72,25 @@ impl Redactor {
     fn profile_paths(&self, text: &[char]) -> Vec<char> {
         let marker: Vec<char> = r"\users\".chars().collect();
         let slash_marker: Vec<char> = "/users/".chars().collect();
+        let home_marker: Vec<char> = "/home/".chars().collect();
         let mut out = Vec::with_capacity(text.len());
         let mut i = 0;
         while i < text.len() {
             let drive = i >= 2 && text[i - 1] == ':' && text[i - 2].is_ascii_alphabetic();
-            let hit = drive && (matches_at(text, i, &marker) || matches_at(text, i, &slash_marker));
-            if !hit {
+            let hit =
+                if drive && (matches_at(text, i, &marker) || matches_at(text, i, &slash_marker)) {
+                    Some(marker.len())
+                } else if matches_at(text, i, &home_marker) {
+                    Some(home_marker.len())
+                } else {
+                    None
+                };
+            let Some(marker_len) = hit else {
                 out.push(text[i]);
                 i += 1;
                 continue;
-            }
-            let start = i + marker.len();
+            };
+            let start = i + marker_len;
             let known = self.users.iter().find(|u| {
                 matches_at(text, start, u)
                     && text
@@ -253,6 +261,25 @@ mod tests {
             Redactor::default().clean(r"No access to C:\Users\bob today"),
             r"No access to C:\Users\[user] today"
         );
+    }
+
+    #[test]
+    fn linux_home_folders_lose_the_account_name() {
+        let r = Redactor::new("alice", "alice-laptop");
+        assert_eq!(
+            r.clean("/home/alice/.config/secblitz/x.json"),
+            "/home/[user]/.config/secblitz/x.json"
+        );
+        assert_eq!(
+            r.clean("open /var/home/alice/x failed"),
+            "open /var/home/[user]/x failed"
+        );
+        assert_eq!(
+            Redactor::default().clean("No access to /home/bob today"),
+            "No access to /home/[user] today"
+        );
+        assert_eq!(r.clean("/home/"), "/home/");
+        assert_eq!(r.clean("alice on alice-laptop"), "[user] on [computer]");
     }
 
     #[test]

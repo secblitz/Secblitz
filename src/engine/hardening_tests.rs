@@ -1053,6 +1053,19 @@ fn the_watch_week_starts_when_watching_is_applied_and_ends_when_it_is_undone() {
 }
 
 #[test]
+fn undo_forgets_the_watch_week_when_watching_was_already_turned_off() {
+    let id = cfa::WATCH;
+    let before = json!({"items": {"EnableControlledFolderAccess": 0}});
+    let (dir, state, mut e) = fixture(id, before.clone());
+    let record = dir.path().join("App/cfa-watch.json");
+    e.apply_selected(&[id.into()], |_| {}).unwrap();
+    assert!(record.exists());
+    state.borrow_mut().values.insert(id.into(), before);
+    assert_eq!(e.revert(|_| {}).unwrap().results[0].status, CheckStatus::Unchanged);
+    assert!(!record.exists());
+}
+
+#[test]
 fn the_watch_week_counts_from_a_recorded_start_with_injected_time() {
     use cfa::{verdict, Verdict::*, NOT_WATCHED, STILL_WATCHING, WATCH_SECONDS};
     let t = 10_000_000;

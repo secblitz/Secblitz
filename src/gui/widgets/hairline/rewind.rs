@@ -4,7 +4,7 @@ use super::motion::{lerp, phase, Spring};
 use super::pointer::{Gesture, Hotspots, Layer};
 use super::shield_fill::Run;
 use super::stage::{pt, stroke, Ink, Plate, Stage, W_ACCENT, W_INK, W_PART, W_THICK};
-use super::svg::{PathData, Seg};
+use super::svg::{ellipse_cubics, PathData, Seg};
 use crate::gui::theme::{mix, Palette};
 use crate::gui::widgets::anim::{self, DECELERATE, STANDARD};
 use iced::widget::canvas::{self, Action, Event, Frame, Geometry};
@@ -560,14 +560,16 @@ fn arrow_shape(ring: f32) -> PathData {
 }
 
 fn arc_segs(a0: f32, a1: f32) -> PathData {
-    let p0 = polar(a0, RA);
-    let p1 = polar(a1, RA);
-    let large = u8::from((a1 - a0).abs() > PI);
-    let sweep = u8::from(a1 > a0);
-    PathData::of(&format!(
-        "M{} {}A{RA} {RA} 0 {large} {sweep} {} {}",
-        p0.x, p0.y, p1.x, p1.y
-    ))
+    let mut segs = vec![Seg::Move(polar(a0, RA))];
+    ellipse_cubics(
+        &mut segs,
+        (C.x as f64, C.y as f64),
+        (RA as f64, RA as f64),
+        0.0,
+        a0 as f64,
+        (a1 - a0) as f64,
+    );
+    PathData { segs }
 }
 
 fn badge_mark(run: Run) -> PathData {
@@ -664,6 +666,23 @@ mod tests {
         assert!(stage.point(anchor).y >= 6.0 + 24.0, "{anchor:?}");
         assert!(on_clock(polar(1.0, RA + 8.0)) && !on_clock(pt(2.0, 2.0)));
         for a in [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0] {
+            let (a0, a1) = (A_HEAD + a, A_TAIL + a);
+            let (p0, p1) = (polar(a0, RA), polar(a1, RA));
+            let parsed = PathData::of(&format!(
+                "M{} {}A{RA} {RA} 0 1 1 {} {}",
+                p0.x, p0.y, p1.x, p1.y
+            ));
+            let built = arc_segs(a0, a1);
+            assert_eq!(built.segs.len(), parsed.segs.len());
+            for (x, y) in built.segs.iter().zip(&parsed.segs) {
+                let (Seg::Cubic(xa, xb, xp), Seg::Cubic(ya, yb, yp)) = (x, y) else {
+                    assert!(matches!((x, y), (Seg::Move(_), Seg::Move(_))));
+                    continue;
+                };
+                for (u, v) in [(xa, ya), (xb, yb), (xp, yp)] {
+                    assert!(u.distance(*v) < 0.01, "{u:?} {v:?}");
+                }
+            }
             let b = arrow_shape(a).bounds().unwrap();
             assert!(b.x >= 0.0 && b.y >= 0.0, "{b:?}");
             assert!(b.x + b.width <= UNITS.width && b.y + b.height <= UNITS.height);

@@ -811,6 +811,25 @@ fn private_website_lookups_switched_on_earlier_can_still_be_undone_while_web_pro
 }
 
 #[test]
+fn an_undo_restarts_the_resolver_even_when_another_file_already_says_no() {
+    let sim = resolved(fedora());
+    let mut b = backend(&sim);
+    let was = value(&mut b, "linux.encrypted_dns");
+    b.write(
+        "linux.encrypted_dns",
+        &json!({"items": {"dns_over_tls": "opportunistic"}}),
+    )
+    .unwrap();
+    assert_eq!(sim.get("resolved.dot.running"), "opportunistic");
+    sim.file(
+        "/etc/systemd/resolved.conf.d/50-admin.conf",
+        "[Resolve]\nDNSOverTLS=no\n",
+    );
+    b.write("linux.encrypted_dns", &was).unwrap();
+    assert_eq!(sim.get("resolved.dot.running"), "no");
+}
+
+#[test]
 fn the_running_value_is_read_back_after_the_resolver_restarts() {
     let sim = resolved(fedora());
     let mut b = backend(&sim);

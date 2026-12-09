@@ -422,6 +422,8 @@ pub(crate) fn restore_with(host: &dyn Host, store: &Store, index: u16) -> Result
                 // finish_pending writes it when that account opens Secblitz.
                 pending.push(b.sid.clone());
             } else if put_back(host, store, m, &b.sid).is_err() {
+                // Kept for finish_pending to try again: the copy is the only place this data still exists.
+                pending.push(b.sid.clone());
                 outcome = Restored::BackWithoutSomeData;
             }
         }
@@ -1285,6 +1287,19 @@ mod tests {
             restore_with(&host, &store, index()).unwrap(),
             Restored::BackWithoutSomeData
         );
+        assert_eq!(read_pending(&store, FAMILY), vec![TESTER.to_string()]);
+        forget_with(&store, index()).unwrap();
+        assert!(
+            store.family_dir(FAMILY).exists(),
+            "data not yet put back keeps its copy"
+        );
+
+        host.data.borrow_mut().clear();
+        host.fail_data_restore = false;
+        *host.me.borrow_mut() = TESTER.into();
+        finish_pending_with(&host, &store).unwrap();
+        assert_eq!(host.data.borrow().get(TESTER).unwrap(), b"favourite city");
+        assert!(!store.family_dir(FAMILY).exists());
     }
 
     #[test]

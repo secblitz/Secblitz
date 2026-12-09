@@ -290,12 +290,7 @@ pub fn texts() -> Vec<&'static str> {
 impl<S: Sys> LinuxBackend<S> {
     /// `memo` is the folder, inside the protected state folder, where a fix keeps what its undo needs.
     pub fn new(sys: S, memo: PathBuf) -> Self {
-        let os_release = ["/etc/os-release", "/usr/lib/os-release"]
-            .iter()
-            .find_map(|p| sys.read(Path::new(p)).ok().flatten())
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .unwrap_or_default();
-        let distro = distro::distro(&os_release, None);
+        let distro = distro::detect(&sys, None);
         Self { sys, distro, memo }
     }
 

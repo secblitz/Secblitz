@@ -37,6 +37,7 @@ const INDENT_PLAIN: f32 = theme::S4 + theme::ICON_ROW + theme::S4;
 pub struct State {
     synced_at: Option<u64>,
     selected: HashSet<String>,
+    offered: HashSet<String>,
     /// Settings Secblitz changed that the person ticked to put back. Never filled for them.
     undo_selected: HashSet<String>,
     flipped_protected: HashSet<Topic>,
@@ -57,6 +58,7 @@ impl Default for State {
         Self {
             synced_at: None,
             selected: HashSet::new(),
+            offered: HashSet::new(),
             undo_selected: HashSet::new(),
             flipped_protected: HashSet::new(),
             open_more: HashSet::new(),
@@ -79,8 +81,6 @@ pub enum Msg {
     SelectAll,
     SelectNone,
     ToggleUndo(String),
-    UndoSelectAll,
-    UndoSelectNone,
     /// Opens the group of protected settings, with the ones Secblitz changed first.
     FocusUndo,
     ShowProtected(Topic),
@@ -102,7 +102,9 @@ pub enum Msg {
 
 #[derive(Debug)]
 struct Cached {
-    key: (usize, Lang, usize),
+    /// Held so its address cannot be reused by a later report while cached.
+    report: Arc<Report>,
+    key: (Lang, usize),
     rows: Rows,
 }
 
@@ -404,6 +406,11 @@ fn app_label(lang: Lang, label: &str) -> String {
     format!("{path} ({note})")
 }
 
+pub fn needs_restart(ctx: &Ctx, id: &str) -> bool {
+    ctx.catalog.restart.iter().any(|x| x == id)
+        || secblitz::hardening::spec(id).is_some_and(|s| s.reboot)
+}
+
 fn item_names(r: &secblitz::engine::Outcome) -> Option<(&'static str, Vec<&str>)> {
     let (key, kind) = match r.id.as_str() {
         "accounts.stale_enabled" => ("Accounts: {names}", "account"),
@@ -440,8 +447,7 @@ fn build(ctx: &Ctx, report: &Report) -> Rows {
         } else {
             format!("{} {}", ctx.t(a.impact_prefix()), ctx.t(impact))
         };
-        let restart = ctx.catalog.restart.iter().any(|x| x == id)
-            || r.detail.to_lowercase().contains("restart");
+        let restart = needs_restart(ctx, id);
         let list = if score::classify(r) == Class::Excluded {
             &mut rows.privacy
         } else {
@@ -749,16 +755,16 @@ fn other_page(
 }
 
 fn ensure(state: &State, ctx: &Ctx, report: &Arc<Report>) {
-    let key = (
-        Arc::as_ptr(report) as usize,
-        ctx.lang,
-        ctx.catalog.available.len(),
-    );
+    let key = (ctx.lang, ctx.catalog.available.len());
     let mut cache = state.cache.borrow_mut();
-    if cache.as_ref().is_some_and(|c| c.key == key) {
+    if cache
+        .as_ref()
+        .is_some_and(|c| c.key == key && Arc::ptr_eq(&c.report, report))
+    {
         return;
     }
     *cache = Some(Cached {
+        report: report.clone(),
         key,
         rows: build(ctx, report),
     });
@@ -829,10 +835,23 @@ fn starting_choice(ctx: &Ctx) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn sync(state: &mut State, ctx: &Ctx) {
+/// A new check keeps what the person chose among the fixes still offered, and
+/// adds only the recommended fixes it offers for the first time.
+pub fn sync(state: &mut State, ctx: &Ctx) {
     if state.synced_at != ctx.checked_at || state.synced_at.is_none() {
+        let first = state.synced_at.is_none();
         state.synced_at = ctx.checked_at;
-        state.selected = starting_choice(ctx).into_iter().collect();
+        let offered: HashSet<String> = candidates(ctx).into_iter().collect();
+        if first {
+            state.selected.clear();
+        }
+        state.selected.retain(|id| offered.contains(id));
+        let fresh: Vec<String> = starting_choice(ctx)
+            .into_iter()
+            .filter(|id| first || !state.offered.contains(id))
+            .collect();
+        state.selected.extend(fresh);
+        state.offered = offered;
         let undoable = |id: &String| {
             ctx.report
                 .as_deref()
@@ -865,11 +884,7 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
                 state.selected.insert(id);
             }
         }
-        Msg::SelectAll if !searching(state) => {
-            state.selected = candidates(ctx).into_iter().collect();
-        }
         Msg::SelectAll => state.selected.extend(visible_candidates(state, ctx)),
-        Msg::SelectNone if !searching(state) => state.selected.clear(),
         Msg::SelectNone => {
             for id in visible_candidates(state, ctx) {
                 state.selected.remove(&id);
@@ -878,19 +893,6 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
         Msg::ToggleUndo(id) => {
             if !state.undo_selected.remove(&id) && undoable_ids(state, ctx).contains(&id) {
                 state.undo_selected.insert(id);
-            }
-        }
-        Msg::UndoSelectAll if !searching(state) => {
-            state.undo_selected = undoable_ids(state, ctx).into_iter().collect();
-        }
-        Msg::UndoSelectAll => {
-            let shown = visible_undoable(state, ctx);
-            state.undo_selected.extend(shown);
-        }
-        Msg::UndoSelectNone if !searching(state) => state.undo_selected.clear(),
-        Msg::UndoSelectNone => {
-            for id in visible_undoable(state, ctx) {
-                state.undo_selected.remove(&id);
             }
         }
         Msg::FocusUndo => {
@@ -907,11 +909,11 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
             }
         }
         Msg::UndoSelectTopic(topic) => {
-            let ids = topic_undoable(state, ctx, topic);
+            let ids = visible_undoable(state, ctx, Some(topic));
             state.undo_selected.extend(ids);
         }
         Msg::UndoSelectNoneTopic(topic) => {
-            for id in topic_undoable(state, ctx, topic) {
+            for id in visible_undoable(state, ctx, Some(topic)) {
                 state.undo_selected.remove(&id);
             }
         }
@@ -977,8 +979,8 @@ fn undoable_ids(state: &State, ctx: &Ctx) -> Vec<String> {
         .collect()
 }
 
-/// The same, limited to the rows that match the search.
-fn visible_undoable(state: &State, ctx: &Ctx) -> Vec<String> {
+/// The same, limited to the rows that match the search, in one topic or in all of them.
+fn visible_undoable(state: &State, ctx: &Ctx, topic: Option<Topic>) -> Vec<String> {
     let Some(report) = ctx.report.as_ref() else {
         return Vec::new();
     };
@@ -988,7 +990,7 @@ fn visible_undoable(state: &State, ctx: &Ctx) -> Vec<String> {
     rows.shown(&Query::new(&state.search))
         .protected
         .iter()
-        .filter(|r| r.undoable)
+        .filter(|r| r.undoable && topic.is_none_or(|t| r.topic == t))
         .map(|r| r.id.clone())
         .collect()
 }
@@ -1038,17 +1040,6 @@ fn topic_candidates(state: &State, ctx: &Ctx, topic: Topic) -> Vec<String> {
     .unwrap_or_default()
 }
 
-fn topic_undoable(state: &State, ctx: &Ctx, topic: Topic) -> Vec<String> {
-    with_rows(state, ctx, |rows| {
-        rows.protected
-            .iter()
-            .filter(|r| r.undoable && r.topic == topic)
-            .map(|r| r.id.clone())
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
 fn switched_back_ids(state: &State, ctx: &Ctx) -> Vec<String> {
     with_rows(state, ctx, Rows::switched_back).unwrap_or_default()
 }
@@ -1069,7 +1060,7 @@ pub fn undo_selected_ids(state: &State) -> Vec<String> {
 
 #[cfg(test)]
 pub fn shown_undoable(state: &State, ctx: &Ctx) -> Vec<String> {
-    visible_undoable(state, ctx)
+    visible_undoable(state, ctx, None)
 }
 
 #[cfg(test)]
@@ -2350,21 +2341,13 @@ fn protected_group<'a>(
             (
                 Icon::X,
                 ctx.t("Select none"),
-                Message::Fixes(if narrowed {
-                    Msg::UndoSelectNone
-                } else {
-                    Msg::UndoSelectNoneTopic(topic)
-                }),
+                Message::Fixes(Msg::UndoSelectNoneTopic(topic)),
             )
         } else {
             (
                 Icon::Check,
                 ctx.t("Select all"),
-                Message::Fixes(if narrowed {
-                    Msg::UndoSelectAll
-                } else {
-                    Msg::UndoSelectTopic(topic)
-                }),
+                Message::Fixes(Msg::UndoSelectTopic(topic)),
             )
         };
         row![
@@ -2473,6 +2456,7 @@ mod tests {
             lang: Lang::En,
             broker: None,
             start: None,
+            check: false,
         });
         app.ctx
     }

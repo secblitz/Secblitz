@@ -56,11 +56,62 @@ fn interrupted_installation_never_replays_or_publishes_success() {
     let restored = parse_attempt(&bytes).unwrap().unwrap();
     assert!(finish_attempt(
         &restored,
+        false,
         |_| panic!("unconfirmed exit must not run health"),
+        |_| panic!("unconfirmed exit must not check the old version"),
         |_| panic!("unconfirmed exit must not publish success"),
         || panic!("unconfirmed exit must not clear intent"),
     )
     .is_err());
+}
+
+#[test]
+fn a_finished_setup_that_left_the_old_version_working_is_cleared_as_failed() {
+    for phase in [InstallPhase::Started, InstallPhase::Exited] {
+        let cleared = std::cell::Cell::new(false);
+        let outcome = finish_attempt(
+            &attempt(phase),
+            true,
+            |_| Err(anyhow::anyhow!("installed version is still 8.0.0")),
+            |a| {
+                assert_eq!(a.before.version, "8.0.0");
+                Ok(())
+            },
+            Ok,
+            || {
+                cleared.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(matches!(outcome, UpdateOutcome::Failed { .. }), "{phase:?}");
+        assert!(cleared.get());
+    }
+    let neither = finish_attempt(
+        &attempt(InstallPhase::Started),
+        true,
+        |_| Err(anyhow::anyhow!("new version unhealthy")),
+        |_| Err(anyhow::anyhow!("old version gone")),
+        |_| panic!("an unknown state must not be published"),
+        || panic!("an unknown state must keep the attempt"),
+    )
+    .unwrap_err();
+    assert_eq!(neither.to_string(), "new version unhealthy");
+    let installed = finish_attempt(
+        &attempt(InstallPhase::Started),
+        true,
+        |_| Ok(()),
+        |_| panic!("a healthy new version needs no other check"),
+        Ok,
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        installed,
+        UpdateOutcome::Installed {
+            version: "9.0.0".into()
+        }
+    );
 }
 
 #[test]
@@ -96,6 +147,7 @@ fn install_health_and_status_crashes_retain_intent_until_all_checks_succeed() {
         let finish = |fail: &str| {
             finish_attempt(
                 &restored,
+                false,
                 |a| {
                     let mut report = a.before.clone();
                     report.version = a.version.clone();
@@ -105,11 +157,9 @@ fn install_health_and_status_crashes_retain_intent_until_all_checks_succeed() {
                     health::validate(&serde_json::to_vec(&report)?, &a.version, Some(&a.before))?;
                     Ok(())
                 },
-                |version| {
+                |_| Err(anyhow::anyhow!("the previous version is gone")),
+                |outcome| {
                     ensure!(fail != "status", "status write failure");
-                    let outcome = UpdateOutcome::Installed {
-                        version: version.into(),
-                    };
                     *status.borrow_mut() = Some(outcome.clone());
                     Ok(outcome)
                 },

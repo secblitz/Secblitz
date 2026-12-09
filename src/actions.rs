@@ -1,13 +1,11 @@
 //! Explicit user-selected advisory actions, separate from reversible controls.
 //! Calling `run` is the authorization boundary: callers obtain consent first.
-use anyhow::{Context, Result};
-use serde::Serialize;
+use anyhow::Result;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     UpdateDefender,
     QuickScan,
-    StartMonitoring,
     OpenWindowsUpdate,
     OpenWindowsSecurity,
     OpenSignInSettings,
@@ -47,12 +45,6 @@ pub const SUGGEST_FEATURE_URL: &str =
 pub const PRIVACY_POLICY_URL: &str = "https://secblitz.lol/privacy.html";
 pub const RECOVERY_KEY_URL: &str = "https://aka.ms/myrecoverykey";
 pub const DOWNLOAD_PAGE_URL: &str = "https://secblitz.lol/#download";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ActionResult {
-    pub status: String,
-    pub detail: String,
-}
 
 #[cfg(windows)]
 #[path = "actions/windows.rs"]
@@ -135,6 +127,18 @@ fn target(action: Action) -> Option<Target> {
     })
 }
 
+/// Secblitz's own web pages, the only addresses a desktop other than Windows opens.
+#[cfg(any(not(windows), test))]
+fn web_page(action: Action) -> Option<&'static str> {
+    match action {
+        Action::OpenReportProblem => Some(REPORT_PROBLEM_URL),
+        Action::OpenSuggestFeature => Some(SUGGEST_FEATURE_URL),
+        Action::OpenPrivacyPolicy => Some(PRIVACY_POLICY_URL),
+        Action::OpenDownloadPage => Some(DOWNLOAD_PAGE_URL),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 fn settings_uri(action: Action) -> Option<&'static str> {
     match target(action) {
@@ -201,50 +205,28 @@ fn validate_control_request(name: &str, split_elevated: bool) -> Result<()> {
 
 /// Blocking, explicitly selected action. Errors never imply that in-flight
 /// Defender work stopped. Settings dispatch does not verify remediation.
-pub fn run(action: Action) -> Result<ActionResult> {
+pub fn run(action: Action) -> Result<()> {
     if action == Action::OpenDesktopPrivacy {
-        linux::open_privacy()?;
-        return Ok(ActionResult {
-            status: "opened".into(),
-            detail: "The desktop's Privacy settings were asked to open. No fix is claimed.".into(),
-        });
+        return linux::open_privacy();
+    }
+    #[cfg(not(windows))]
+    if let Some(url) = web_page(action) {
+        return linux::open_web_page(url);
     }
     if let Some(target) = target(action) {
         #[cfg(windows)]
-        windows::open(target)?;
+        return windows::open(target);
         #[cfg(not(windows))]
         {
             let _ = target;
-            anyhow::bail!("Settings actions require Windows");
+            anyhow::bail!(crate::linux::person::UNAVAILABLE);
         }
-        #[cfg(windows)]
-        return Ok(ActionResult {
-            status: "opened".into(),
-            detail: "Windows accepted the settings-page request. Page availability and security settings are not verified; no fix is claimed.".into(),
-        });
     }
-    let (status, detail) = match action {
-        Action::UpdateDefender => {
-            crate::platform::support_action("defender_update")?;
-            ("returned", "Defender's signature-update command returned successfully using its configured sources. This does not establish that signatures are the latest available.")
-        }
-        Action::QuickScan => {
-            crate::platform::support_action("defender_quickscan")?;
-            ("returned", "Defender's quick-scan command returned successfully. Completion and threat status are not independently verified; review Windows Security for results.")
-        }
-        Action::StartMonitoring => {
-            if crate::service::query_status()?.state == crate::service::MonitorState::NotInstalled {
-                crate::service::install()?;
-            }
-            crate::service::start().context("Monitor startup failed; the installed service was retained. Check service status before retrying")?;
-            ("running", "SCM reports SecblitzMonitor Running. Monitoring is read-only; this does not verify report freshness or machine health.")
-        }
+    match action {
+        Action::UpdateDefender => crate::platform::support_action("defender_update"),
+        Action::QuickScan => crate::platform::support_action("defender_quickscan"),
         _ => anyhow::bail!("Settings actions require Windows"),
-    };
-    Ok(ActionResult {
-        status: status.into(),
-        detail: detail.into(),
-    })
+    }
 }
 
 pub use crate::platform::{RenewalOutcome, RenewalRefusal, ThreatRemoval};
@@ -346,11 +328,7 @@ mod tests {
         ] {
             assert!(validate_control_request(bad, false).is_err(), "{bad}");
         }
-        for action in [
-            Action::UpdateDefender,
-            Action::QuickScan,
-            Action::StartMonitoring,
-        ] {
+        for action in [Action::UpdateDefender, Action::QuickScan] {
             assert_eq!(settings_uri(action), None);
         }
     }
@@ -392,7 +370,6 @@ mod tests {
         for action in [
             Action::UpdateDefender,
             Action::QuickScan,
-            Action::StartMonitoring,
             Action::OpenWindowsUpdate,
             Action::OpenWindowsSecurity,
             Action::OpenSignInSettings,
@@ -417,12 +394,31 @@ mod tests {
             Action::OpenStorage,
             Action::OpenInstalledApps,
             Action::OpenTaskbar,
-            Action::OpenReportProblem,
-            Action::OpenSuggestFeature,
-            Action::OpenPrivacyPolicy,
             Action::OpenRecoveryKey,
         ] {
+            assert!(web_page(action).is_none());
             assert!(run(action).is_err());
+        }
+    }
+
+    #[test]
+    fn only_secblitz_web_pages_open_outside_windows() {
+        for (action, url) in [
+            (Action::OpenReportProblem, REPORT_PROBLEM_URL),
+            (Action::OpenSuggestFeature, SUGGEST_FEATURE_URL),
+            (Action::OpenPrivacyPolicy, PRIVACY_POLICY_URL),
+            (Action::OpenDownloadPage, DOWNLOAD_PAGE_URL),
+        ] {
+            assert_eq!(web_page(action), Some(url));
+            assert!(url.starts_with("https://"));
+        }
+        for action in [
+            Action::OpenRecoveryKey,
+            Action::OpenWindowsUpdate,
+            Action::OpenBitLocker,
+            Action::OpenDesktopPrivacy,
+        ] {
+            assert_eq!(web_page(action), None);
         }
     }
 }

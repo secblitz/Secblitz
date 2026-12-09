@@ -424,7 +424,7 @@ pub fn report(reg: &dyn Registry, journal: &Path, setting: Setting) -> Report {
     }
     match status(reg, setting) {
         Status::Safe => {
-            if load_journal(journal).settings.contains_key(setting.id()) {
+            if load_journal(journal).is_ok_and(|j| j.settings.contains_key(setting.id())) {
                 Report::SafeByUs
             } else {
                 Report::Safe
@@ -461,27 +461,25 @@ pub fn journal_path() -> Option<PathBuf> {
     )
 }
 
-fn load_journal(path: &Path) -> Journal {
+/// A file that cannot be opened or read right now is an error, so its undo records are never
+/// mistaken for an empty journal and written over.
+fn load_journal(path: &Path) -> std::io::Result<Journal> {
     use std::io::Read;
-    let Ok(file) = std::fs::File::open(path) else {
-        return Journal::default();
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Journal::default()),
+        Err(e) => return Err(e),
     };
     let mut bytes = Vec::new();
-    if file
-        .take(JOURNAL_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
-        return Journal::default();
-    }
+    file.take(JOURNAL_LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > JOURNAL_LIMIT {
         crate::damaged::keep(path, true);
-        return Journal::default();
+        return Ok(Journal::default());
     }
-    serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+    Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| {
         crate::damaged::keep(path, true);
         Journal::default()
-    })
+    }))
 }
 
 /// For cleanup after a failure: the caller's outcome stays the same, but the lost write is not silent.
@@ -605,7 +603,9 @@ pub fn apply(reg: &mut dyn Registry, journal: &Path, setting: Setting) -> Outcom
     if priors.is_empty() {
         return Outcome::Failed;
     }
-    let mut stored = load_journal(journal);
+    let Ok(mut stored) = load_journal(journal) else {
+        return Outcome::Failed;
+    };
     if let Some(earlier) = stored.settings.get(setting.id()) {
         for old in earlier {
             let still_ours = all.get(old.i).is_some_and(|t| {
@@ -643,7 +643,9 @@ pub fn apply(reg: &mut dyn Registry, journal: &Path, setting: Setting) -> Outcom
 }
 
 pub fn undo(reg: &mut dyn Registry, journal: &Path, setting: Setting) -> Outcome {
-    let mut stored = load_journal(journal);
+    let Ok(mut stored) = load_journal(journal) else {
+        return Outcome::Failed;
+    };
     let Some(priors) = stored.settings.get(setting.id()).cloned() else {
         return Outcome::Blocked;
     };
@@ -676,21 +678,24 @@ pub fn undo(reg: &mut dyn Registry, journal: &Path, setting: Setting) -> Outcome
 }
 
 /// Settings Secblitz changed and can still put back, in [`Setting::ALL`] order.
-pub fn undoable(journal: &Path) -> Vec<Setting> {
-    let stored = load_journal(journal);
-    Setting::ALL
+pub fn undoable(journal: &Path) -> std::io::Result<Vec<Setting>> {
+    let stored = load_journal(journal)?;
+    Ok(Setting::ALL
         .into_iter()
         .filter(|s| stored.settings.contains_key(s.id()))
-        .collect()
+        .collect())
 }
 
 /// Put back every journalled setting (the values are independent, so the
 /// order does not matter). A failure on one does not stop the others.
-pub fn undo_all(reg: &mut dyn Registry, journal: &Path) -> Vec<(Setting, Outcome)> {
-    undoable(journal)
+pub fn undo_all(
+    reg: &mut dyn Registry,
+    journal: &Path,
+) -> std::io::Result<Vec<(Setting, Outcome)>> {
+    Ok(undoable(journal)?
         .into_iter()
         .map(|setting| (setting, undo(reg, journal, setting)))
-        .collect()
+        .collect())
 }
 
 pub fn handle(
@@ -1078,6 +1083,7 @@ mod tests {
         );
         assert_eq!(reg.read(Setting::ShowExtensions, 0), Value::Dword(7));
         assert!(!load_journal(&path)
+            .unwrap()
             .settings
             .contains_key("files.show_extensions"));
         assert_eq!(
@@ -1183,6 +1189,7 @@ mod tests {
         );
         assert_eq!(reg.read(Setting::StoreAppsWebCheck, 0), Value::Dword(0));
         assert!(!load_journal(&path)
+            .unwrap()
             .settings
             .contains_key("smartscreen.store_apps"));
         reg.silent_drop = false;
@@ -1363,19 +1370,20 @@ mod tests {
             ],
         );
         save_journal(&path, &mut j).unwrap();
-        let back = load_journal(&path);
+        let back = load_journal(&path).unwrap();
         assert_eq!(back.v, 1);
         assert_eq!(back.settings, j.settings);
 
         std::fs::write(&path, b"not json").unwrap();
-        assert!(load_journal(&path).settings.is_empty());
+        assert!(load_journal(&path).unwrap().settings.is_empty());
         let kept = path.with_file_name("user-settings.json.damaged");
         assert!(!path.exists());
         assert_eq!(std::fs::read(&kept).unwrap(), b"not json");
         std::fs::write(&path, vec![b' '; (JOURNAL_LIMIT + 1) as usize]).unwrap();
-        assert!(load_journal(&path).settings.is_empty());
+        assert!(load_journal(&path).unwrap().settings.is_empty());
         assert_eq!(std::fs::metadata(&kept).unwrap().len(), JOURNAL_LIMIT + 1);
         assert!(load_journal(&path.with_file_name("missing.json"))
+            .unwrap()
             .settings
             .is_empty());
     }
@@ -1397,7 +1405,7 @@ mod tests {
             undo(&mut reg, &path, Setting::ShowExtensions),
             Outcome::Blocked
         );
-        assert!(load_journal(&path).settings.is_empty());
+        assert!(load_journal(&path).unwrap().settings.is_empty());
         assert!(reg.cu.is_empty());
     }
 
@@ -1425,7 +1433,7 @@ mod tests {
         for i in 0..7 {
             assert_eq!(reg.read(Setting::SuggestedApps, i), Value::Dword(0));
         }
-        let stored = load_journal(&path);
+        let stored = load_journal(&path).unwrap();
         let priors = &stored.settings["debloat.suggested_apps"];
         assert_eq!(priors.len(), 7);
         for (i, p) in priors.iter().enumerate() {
@@ -1452,7 +1460,7 @@ mod tests {
             };
             assert_eq!(reg.read(Setting::SuggestedApps, i), expected);
         }
-        assert!(undoable(&path).is_empty());
+        assert!(undoable(&path).unwrap().is_empty());
     }
 
     #[test]
@@ -1466,8 +1474,47 @@ mod tests {
             apply(&mut reg, &path, Setting::SuggestedApps),
             Outcome::Done
         );
-        assert!(undoable(&path).is_empty());
+        assert!(undoable(&path).unwrap().is_empty());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_journal_that_cannot_be_read_stops_fixes_and_undo_and_is_kept() {
+        let (_d, path) = journal();
+        let mut reg = suggesting_reg();
+        reg.put(Setting::ShowExtensions, 0, Some(1));
+        assert_eq!(
+            apply(&mut reg, &path, Setting::ShowExtensions),
+            Outcome::Done
+        );
+        let aside = path.with_file_name("aside.json");
+        std::fs::rename(&path, &aside).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let suggestions = |reg: &Fake| {
+            (0..7)
+                .map(|i| reg.read(Setting::SuggestedApps, i))
+                .collect::<Vec<_>>()
+        };
+        let before = suggestions(&reg);
+        assert_eq!(
+            apply(&mut reg, &path, Setting::SuggestedApps),
+            Outcome::Failed
+        );
+        assert_eq!(suggestions(&reg), before);
+        assert_eq!(
+            undo(&mut reg, &path, Setting::ShowExtensions),
+            Outcome::Failed
+        );
+        assert_ne!(reg.read(Setting::ShowExtensions, 0), Value::Dword(1));
+        assert!(undoable(&path).is_err());
+        assert!(undo_all(&mut reg, &path).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&aside, &path).unwrap();
+        assert_eq!(
+            undo(&mut reg, &path, Setting::ShowExtensions),
+            Outcome::Done
+        );
+        assert_eq!(reg.read(Setting::ShowExtensions, 0), Value::Dword(1));
     }
 
     #[test]
@@ -1478,10 +1525,10 @@ mod tests {
         apply(&mut reg, &path, Setting::ShowExtensions);
         apply(&mut reg, &path, Setting::SuggestedApps);
         assert_eq!(
-            undoable(&path),
+            undoable(&path).unwrap(),
             [Setting::ShowExtensions, Setting::SuggestedApps]
         );
-        let results = undo_all(&mut reg, &path);
+        let results = undo_all(&mut reg, &path).unwrap();
         assert_eq!(
             results,
             [
@@ -1489,7 +1536,7 @@ mod tests {
                 (Setting::SuggestedApps, Outcome::Done)
             ]
         );
-        assert!(undoable(&path).is_empty());
+        assert!(undoable(&path).unwrap().is_empty());
         assert_eq!(reg.read(Setting::ShowExtensions, 0), Value::Dword(1));
     }
 
@@ -1620,7 +1667,7 @@ mod tests {
                 Report::SafeByUs,
                 "{setting:?}"
             );
-            assert_eq!(undoable(&path), [setting]);
+            assert_eq!(undoable(&path).unwrap(), [setting]);
         }
     }
 
@@ -1635,7 +1682,7 @@ mod tests {
                 let expected = on_screen(setting, i).map_or(Value::Absent, Value::Dword);
                 assert_eq!(reg.read(setting, i), expected, "{setting:?} {i}");
             }
-            assert!(undoable(&path).is_empty());
+            assert!(undoable(&path).unwrap().is_empty());
             assert_eq!(undo(&mut reg, &path, setting), Outcome::Blocked);
             assert_eq!(report(&reg, &path, setting), Report::Unsafe);
         }
@@ -1646,7 +1693,7 @@ mod tests {
         let (_d, path) = journal();
         let mut reg = seeded(Setting::StartSettingsTips);
         apply(&mut reg, &path, Setting::StartSettingsTips);
-        let stored = load_journal(&path);
+        let stored = load_journal(&path).unwrap();
         let priors = &stored.settings["debloat.start_settings_tips"];
         assert_eq!(priors.len(), 10);
         for (i, p) in priors.iter().enumerate() {
@@ -1673,7 +1720,7 @@ mod tests {
                 let expected = on_screen(setting, i).map_or(Value::Absent, Value::Dword);
                 assert_eq!(reg.read(setting, i), expected, "{setting:?} {i}");
             }
-            assert!(undoable(&path).is_empty());
+            assert!(undoable(&path).unwrap().is_empty());
         }
     }
 
@@ -1726,7 +1773,7 @@ mod tests {
             apply(&mut reg, &path, Setting::ExplorerAds),
             Outcome::Failed
         );
-        assert!(undoable(&path).is_empty());
+        assert!(undoable(&path).unwrap().is_empty());
         assert_eq!(reg.read(Setting::ExplorerAds, 0), Value::Absent);
     }
 
@@ -1758,8 +1805,8 @@ mod tests {
             }
             apply(&mut reg, &path, setting);
         }
-        assert_eq!(undoable(&path), Setting::ADS_AND_TIPS);
-        let results = undo_all(&mut reg, &path);
+        assert_eq!(undoable(&path).unwrap(), Setting::ADS_AND_TIPS);
+        let results = undo_all(&mut reg, &path).unwrap();
         assert!(results.iter().all(|(_, o)| *o == Outcome::Done));
         assert_eq!(results.len(), 5);
         for setting in Setting::ADS_AND_TIPS {

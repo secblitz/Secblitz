@@ -1,4 +1,4 @@
-//! Protected state folder on Linux and macOS. The folder is trusted only after
+//! Protected state folder on Linux. The folder is trusted only after
 //! every part of its path passes the ownership and permission checks.
 use anyhow::{bail, Context, Result};
 use std::fs::{DirBuilder, Metadata};
@@ -6,7 +6,6 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
 pub const LINUX_STATE: &str = "/var/lib/secblitz";
-pub const MACOS_STATE: &str = "/Library/Application Support/Secblitz";
 
 // Detail lines are "reason:path" for the log. What a person reads is the one
 // sentence `state_dir` puts on top.
@@ -81,16 +80,8 @@ pub(crate) fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-pub(super) fn state_path() -> &'static str {
-    if cfg!(target_os = "macos") {
-        MACOS_STATE
-    } else {
-        LINUX_STATE
-    }
-}
-
 pub fn state_dir() -> Result<PathBuf> {
-    state_dir_at(Path::new(state_path()), is_root(), 0, Path::new("/"))
+    state_dir_at(Path::new(LINUX_STATE), is_root(), 0, Path::new("/"))
 }
 
 fn state_dir_at(path: &Path, root: bool, owner_uid: u32, trusted_root: &Path) -> Result<PathBuf> {
@@ -100,7 +91,12 @@ fn state_dir_at(path: &Path, root: bool, owner_uid: u32, trusted_root: &Path) ->
             if !root {
                 bail!("Secblitz is not fully installed. Reinstall it from the software app.");
             }
-            create_private_dir(path)?;
+            // The helper and the background check can both start first; the one that loses finds the folder made.
+            if let Err(e) = DirBuilder::new().mode(0o700).create(path) {
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(e.into());
+                }
+            }
         }
         Err(e) => return Err(e.into()),
     }

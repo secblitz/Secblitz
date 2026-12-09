@@ -1,6 +1,5 @@
 //! Removing Secblitz itself, never other apps: the put-back logic behind the hidden
 //! uninstaller commands, which can first undo the changes Secblitz made.
-#![allow(dead_code)] // the GUI part of Remove Secblitz uses the rest
 use crate::i18n::Lang;
 use anyhow::Result;
 use secblitz::debloat::suggested::Undo;
@@ -29,6 +28,7 @@ pub enum LeftReason {
     NotPossible,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub enum Left {
     Setting { title: String, reason: LeftReason },
@@ -40,12 +40,14 @@ pub enum Left {
     HistoryDamaged,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Serialize, Default, Debug)]
 pub struct Summary {
     pub restored: usize,
     pub left: Vec<Left>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Settings,
@@ -58,8 +60,8 @@ const SETTING_CHANGED: &str =
 const SETTING_MACHINE_NOT_POSSIBLE: &str = "{title}: this could not be put back, so it was left as it is. Restart your computer and try again. If it still does not work, you can leave it as it is.";
 const SETTING_NOT_POSSIBLE: &str = "{title}: this could not be put back, so it was left as it is. You can change it yourself in Windows Settings.";
 pub(crate) const SETTING_NOT_POSSIBLE_LINUX: &str = "{title}: this could not be put back, so it was left as it is. You can change it yourself in your computer's settings.";
-const APP_FAILED: &str =
-    "{name} could not be brought back. Try again later, or get it again from the Microsoft Store.";
+/// Only apps the Microsoft Store does not offer end up here: the others get `APP_NEEDS_STORE`.
+const APP_FAILED: &str = "{name} could not be brought back, and it is not in the Microsoft Store. Keep Secblitz, restart your computer and try again.";
 const APP_NEEDS_STORE: &str =
     "{name} could not be brought back. You can get it again from the Microsoft Store.";
 const SUGGESTED_OLDER: &str =
@@ -131,6 +133,7 @@ pub fn left_reason_from_status(status: &CheckStatus) -> LeftReason {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn fold_settings(results: &[SettingOutcome], summary: &mut Summary) {
     for r in results {
         match &r.status {
@@ -144,6 +147,7 @@ fn fold_settings(results: &[SettingOutcome], summary: &mut Summary) {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn fold_apps(done: &RestoreAll, name: impl Fn(u16) -> String, summary: &mut Summary) {
     summary.restored += done.restored.len();
     summary.left.extend(
@@ -156,6 +160,7 @@ fn fold_apps(done: &RestoreAll, name: impl Fn(u16) -> String, summary: &mut Summ
         .extend(done.failed.iter().map(|i| Left::App { name: name(*i) }));
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn fold_suggested(result: Result<Undo>, legacy_block: bool, summary: &mut Summary) {
     match result {
         Ok(Undo::Restored) => summary.restored += 1,
@@ -165,6 +170,7 @@ fn fold_suggested(result: Result<Undo>, legacy_block: bool, summary: &mut Summar
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn fold_user(results: Vec<(Setting, UserOutcome)>) -> Summary {
     let mut summary = Summary::default();
     for (setting, outcome) in results {
@@ -277,8 +283,17 @@ pub fn revert_machine(progress: &dyn Fn(Step, bool)) -> Summary {
 #[cfg(windows)]
 pub fn revert_user() -> Summary {
     use secblitz::user_settings::{journal_path, undo_all, SystemRegistry};
-    match journal_path() {
-        Some(path) => fold_user(undo_all(&mut SystemRegistry, &path)),
+    match journal_path().map(|path| undo_all(&mut SystemRegistry, &path)) {
+        Some(Ok(results)) => fold_user(results),
+        Some(Err(e)) => {
+            eprintln!("The record of personal settings could not be read: {e}");
+            Summary {
+                left: vec![Left::Personal {
+                    id: "user-settings",
+                }],
+                ..Summary::default()
+            }
+        }
         None => Summary::default(),
     }
 }

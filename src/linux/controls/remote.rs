@@ -171,8 +171,7 @@ pub fn write_ssh_password(cx: &Cx, want: &Items) -> Result<()> {
         return Err(plain(UNRECOGNISED));
     }
     let previous = cx.text(SSH_DROPIN)?;
-    cx.remove(SSH_DROPIN)?;
-    let (now_password, now_root) = sshd_settings(cx)?;
+    let (now_password, now_root) = cx.read_without(SSH_DROPIN, || sshd_settings(cx))?;
     if password == Some(0) && now_password == 1 && !sign_in_key_exists(cx) {
         if let Some(text) = previous {
             cx.write_text(SSH_DROPIN, &text, 0o644)?;

@@ -514,8 +514,9 @@ pub fn write_computer_name(cx: &Cx, want: &Items) -> Result<()> {
     if on > 1 {
         return Err(plain(UNRECOGNISED));
     }
-    cx.remove(HOSTNAME_DROPIN)?;
-    let texts = nm_files(cx)?.ok_or_else(|| plain(NO_NETWORK_MANAGER))?;
+    let texts = cx
+        .read_without(HOSTNAME_DROPIN, || nm_files(cx))?
+        .ok_or_else(|| plain(NO_NETWORK_MANAGER))?;
     if sends_name(&texts).ok_or_else(|| plain(UNRECOGNISED))? != (on == 1) {
         if on == 1 {
             return Err(plain(CHANGE_FAILED));
@@ -603,10 +604,7 @@ pub fn write_encrypted_dns(cx: &Cx, want: &Items) -> Result<()> {
     }
     undo_dot_file(cx)?;
     let restart = |cx: &Cx| cx.run_ok(SYSTEMCTL, &["try-restart", RESOLVED_UNIT]);
-    if wanted == "no"
-        && filed_setting(cx, "DNSOverTLS")?.is_none()
-        && running_dot(cx)? != Some(wanted)
-    {
+    if wanted == "no" && running_dot(cx)? != Some(wanted) {
         restart(cx)?;
     }
     if effective_dot(cx)? != Some(wanted) {

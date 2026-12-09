@@ -140,6 +140,9 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
             state.changing = None;
             let note = match reply {
                 Ok(Reply::Done) => None,
+                Ok(Reply::Unavailable) => Some(ctx.t(
+                    "This setting can't be changed on this computer. Your work or school may control it.",
+                )),
                 Err(e) if e == "unavailable" => Some(helper_text(ctx)),
                 _ => Some(ctx.t(
                     "We couldn't change that setting. It was left as it was. Please try again.",
@@ -336,7 +339,6 @@ fn listing_rows<'a>(state: &State, ctx: &Ctx, listing: &Listing) -> Vec<El<'a>> 
     rows
 }
 
-#[allow(dead_code)]
 pub fn view<'a>(state: &'a State, ctx: &'a Ctx) -> El<'a> {
     let p = ctx.palette;
     let capability = state.capability;

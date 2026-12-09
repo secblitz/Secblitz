@@ -2,6 +2,7 @@
 use super::anim::{self, DECELERATE};
 use crate::gui::theme::{self, Palette, Tone};
 use crate::gui::Message;
+use crate::i18n::Lang;
 use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke, Text};
 use iced::{mouse, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 use std::hash::{Hash, Hasher};
@@ -162,6 +163,7 @@ struct Trend<'a> {
     tone: Tone,
     points: &'a [(u64, f32)],
     cache: &'a Cache,
+    lang: Lang,
     date: &'a dyn Fn(u64) -> String,
 }
 
@@ -205,6 +207,7 @@ impl Trend<'_> {
         }
         (self.p.mode as u8).hash(&mut h);
         (self.tone as u8).hash(&mut h);
+        (self.lang as u8).hash(&mut h);
         size.width.to_bits().hash(&mut h);
         h.finish() | 1
     }
@@ -475,6 +478,7 @@ pub fn trend<'a>(
     tone: Tone,
     points: &'a [(u64, f32)],
     cache: &'a Cache,
+    lang: Lang,
     date: &'a dyn Fn(u64) -> String,
     height: f32,
 ) -> Element<'a, Message> {
@@ -486,6 +490,7 @@ pub fn trend<'a>(
         tone,
         points,
         cache,
+        lang,
         date,
     })
     .width(Length::Fill)
@@ -496,6 +501,24 @@ pub fn trend<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_language_redraws_the_labels() {
+        let cache = Cache::new();
+        let points = [(1, 0.5), (2, 0.7)];
+        let date = |_: u64| String::new();
+        let trend = |lang| Trend {
+            p: theme::LIGHT,
+            tone: Tone::Good,
+            points: &points,
+            cache: &cache,
+            lang,
+            date: &date,
+        };
+        let size = Size::new(300.0, 100.0);
+        assert_eq!(trend(Lang::Fr).key(size), trend(Lang::Fr).key(size));
+        assert_ne!(trend(Lang::En).key(size), trend(Lang::Fr).key(size));
+    }
 
     fn hermite(y0: f32, y1: f32, m0: f32, m1: f32, h: f32, u: f32) -> f32 {
         let (u2, u3) = (u * u, u * u * u);

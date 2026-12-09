@@ -190,16 +190,33 @@ pub(crate) fn inspect_engine_lock(held: &std::fs::File) -> Result<LockedEngineRo
     windows::inspect_engine_lock(held)
 }
 
+const SETUP_FAILED: &str = "Setup did not finish; the installed version was kept";
+
+/// A setup that is no longer running (it exited, or nothing from the update folder is still alive) resolves only into
+/// one of two proven states: the new version healthy, or the previous version still installed and working. Anything
+/// else keeps the attempt and the interlock, and the next check tries again.
 fn finish_attempt(
     attempt: &InstallAttempt,
+    setup_gone: bool,
     validate: impl FnOnce(&InstallAttempt) -> Result<()>,
-    publish: impl FnOnce(&str) -> Result<UpdateOutcome>,
+    unchanged: impl FnOnce(&InstallAttempt) -> Result<()>,
+    publish: impl FnOnce(UpdateOutcome) -> Result<UpdateOutcome>,
     clear: impl FnOnce() -> Result<()>,
 ) -> Result<UpdateOutcome> {
-    ensure!(attempt.phase == InstallPhase::Exited,
+    ensure!(attempt.phase == InstallPhase::Exited || setup_gone,
         "Previous installer completion is unconfirmed; retained install-attempt.json requires review");
-    validate(attempt)?;
-    let outcome = publish(&attempt.version)?;
+    let outcome = match validate(attempt) {
+        Ok(()) => UpdateOutcome::Installed {
+            version: attempt.version.clone(),
+        },
+        Err(error) => {
+            unchanged(attempt).map_err(|_| error)?;
+            UpdateOutcome::Failed {
+                reason: SETUP_FAILED.into(),
+            }
+        }
+    };
+    let outcome = publish(outcome)?;
     clear()?;
     Ok(outcome)
 }
@@ -355,8 +372,10 @@ fn key() -> Result<[u8; 32]> {
     let bytes = hex::decode(include_str!("../assets/update-public-key.hex").trim())
         .context("Invalid embedded update public key")?;
     bytes.try_into().map_err(|v: Vec<u8>| {
-        eprintln!("{} bytes", v.len());
-        anyhow::anyhow!("Embedded update public key must be 32 bytes")
+        anyhow::anyhow!(
+            "Embedded update public key must be 32 bytes, not {}",
+            v.len()
+        )
     })
 }
 /// The feed answered 404: nothing has been published there. Reads like any other failed request.
@@ -368,6 +387,9 @@ impl std::fmt::Display for FeedMissing {
     }
 }
 impl std::error::Error for FeedMissing {}
+fn feed_missing(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<FeedMissing>().is_some()
+}
 fn fetch_manifest(client: &reqwest::blocking::Client, url: reqwest::Url) -> Result<Vec<u8>> {
     let response = client.get(url).send()?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {

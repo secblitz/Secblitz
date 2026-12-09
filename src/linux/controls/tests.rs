@@ -370,6 +370,32 @@ fn the_kernel_file_holds_only_what_secblitz_set() {
 }
 
 #[test]
+fn kernel_and_ptrace_fixes_stop_when_a_later_file_sets_the_old_value_again() {
+    for (id, running, line) in [
+        (
+            "linux.kernel_protections",
+            "/proc/sys/kernel/kptr_restrict",
+            "kernel.kptr_restrict = 0\n",
+        ),
+        (
+            "linux.ptrace",
+            "/proc/sys/kernel/yama/ptrace_scope",
+            "kernel.yama.ptrace_scope = 0\n",
+        ),
+    ] {
+        let sim = ubuntu();
+        sim.file(running, "0\n");
+        sim.file("/etc/sysctl.d/99-local.conf", line);
+        let mut b = backend(&sim);
+        let before = value(&mut b, id);
+        let fixed = spec(id).unwrap().derive_target(&before).unwrap();
+        let e = b.write(id, &fixed).unwrap_err();
+        assert_eq!(e.to_string(), super::hardening::OVERRIDDEN, "{id}");
+        assert_eq!(value(&mut b, id), before, "{id}");
+    }
+}
+
+#[test]
 fn crash_reports_are_switched_off_in_place_and_back() {
     let sim = ubuntu();
     let original = sim.text("/etc/default/apport").unwrap();
@@ -556,6 +582,25 @@ fn a_root_login_that_is_allowed_is_closed_and_a_bad_file_is_taken_away_again() {
     let fixed = json!({"items": {"password": 0, "root_login": "no"}});
     assert!(b.write("linux.ssh_password", &fixed).is_err());
     assert!(!sim.has("/etc/ssh/sshd_config.d/00-secblitz.conf"));
+}
+
+#[test]
+fn a_repeat_fix_that_cannot_read_the_server_keeps_the_earlier_fix() {
+    let sim = debian();
+    sim.file("/home/sam/.ssh/authorized_keys", "ssh-ed25519 AAAA sam\n");
+    set_file(&sim, "/etc/ssh/sshd_config", |t| {
+        t.replace("#PermitRootLogin prohibit-password", "PermitRootLogin yes")
+    });
+    let mut b = backend(&sim);
+    let fixed = json!({"items": {"password": 0, "root_login": "no"}});
+    b.write("linux.ssh_password", &fixed).unwrap();
+    let written = sim.text("/etc/ssh/sshd_config.d/00-secblitz.conf").unwrap();
+    sim.fail("/usr/sbin/sshd -T");
+    assert!(b.write("linux.ssh_password", &fixed).is_err());
+    assert_eq!(
+        sim.text("/etc/ssh/sshd_config.d/00-secblitz.conf").unwrap(),
+        written
+    );
 }
 
 #[test]
@@ -982,6 +1027,28 @@ fn fedora_counting_is_switched_off_in_the_files_that_had_it_and_only_those() {
 }
 
 #[test]
+fn a_second_counting_fix_keeps_the_record_of_the_first() {
+    let sim = fedora();
+    let first = "/etc/yum.repos.d/fedora.repo";
+    let original = sim.text(first).unwrap();
+    let mut b = backend(&sim);
+    let off = json!({"items": {"countme": 0}});
+    b.write("linux.countme", &off).unwrap();
+    sim.file(
+        "/etc/yum.repos.d/extra.repo",
+        "[extra]\nname=Extra\nenabled=1\ncountme=1\n",
+    );
+    b.write("linux.countme", &off).unwrap();
+    b.write("linux.countme", &json!({"items": {"countme": 1}}))
+        .unwrap();
+    assert_eq!(sim.text(first).unwrap(), original);
+    assert!(sim
+        .text("/etc/yum.repos.d/extra.repo")
+        .unwrap()
+        .contains("countme=1"));
+}
+
+#[test]
 fn counting_cannot_be_restored_without_its_record_and_says_so() {
     let sim = fedora();
     let mut b = backend(&sim);
@@ -1046,6 +1113,34 @@ fn dnf_automatic_keeps_what_the_administrator_had_in_its_file() {
         "[commands]\napply_updates = no\nrandom_sleep = 5\n"
     );
     assert_eq!(sim.state("dnf5-automatic.timer"), ("enabled".into(), true));
+}
+
+#[test]
+fn dnf_automatic_reads_the_extra_files_and_leaves_one_that_says_no_alone() {
+    let sim = fedora_automatic();
+    sim.unit("dnf5-automatic.timer", "enabled", true);
+    sim.file(
+        "/usr/share/dnf5/dnf5-plugins/automatic.conf.d/10-vendor.conf",
+        "[commands]\napply_updates = yes\n",
+    );
+    let mut b = backend(&sim);
+    assert_eq!(
+        value(&mut b, "linux.auto_updates"),
+        json!({"items": {"unattended": 1}})
+    );
+    sim.file(
+        "/etc/dnf/automatic.conf.d/50-local.conf",
+        "[commands]\napply_updates = no\n",
+    );
+    assert_eq!(
+        value(&mut b, "linux.auto_updates"),
+        json!({"items": {"unattended": 0}})
+    );
+    let e = b
+        .write("linux.auto_updates", &json!({"items": {"unattended": 1}}))
+        .unwrap_err();
+    assert_eq!(e.to_string(), super::hardening::OVERRIDDEN);
+    assert!(!sim.has("/etc/dnf/automatic.conf"));
 }
 
 #[test]
@@ -1622,6 +1717,19 @@ fn security_support_counts_the_days_left_from_what_the_computer_records() {
         "version,codename,series,created,release,eol,eol-lts,eol-elts\n13,Trixie,trixie,2023-06-10,2025-08-09,2028-08-09,2030-06-30,2035-06-30\n",
     );
     assert_eq!(ending(&sim, "2026-10-26").unwrap().0, CheckStatus::Ok);
+    assert_eq!(ending(&sim, "2028-08-10").unwrap().0, CheckStatus::Ok);
+    assert_eq!(
+        ending(&sim, "2030-06-30").unwrap().1,
+        findings::SUPPORT_SOON
+    );
+    assert_eq!(
+        ending(&sim, "2030-07-01").unwrap().1,
+        findings::SUPPORT_ENDED
+    );
+    sim.file(
+        "/usr/share/distro-info/debian.csv",
+        "version,codename,series,created,release,eol,eol-lts\n13,Trixie,trixie,2023-06-10,2025-08-09,2028-08-09,\n",
+    );
     assert_eq!(
         ending(&sim, "2028-08-10").unwrap().1,
         findings::SUPPORT_ENDED

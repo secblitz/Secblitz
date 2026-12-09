@@ -418,8 +418,6 @@ pub struct Tip {
 pub struct TipsReport {
     pub profile: TipProfile,
     pub tips: Vec<Tip>,
-    #[allow(dead_code)] // raw evidence, never shown on screen
-    pub technical: String,
 }
 
 impl TipsReport {
@@ -438,7 +436,6 @@ fn tip_state(status: diag::Status) -> TipState {
 
 pub fn summarize_tips(profile: TipProfile, report: &diag::Report) -> TipsReport {
     let mut tips = Vec::new();
-    let mut technical = String::new();
     for &id in profile.probes() {
         let Some(probe) = report.probes.iter().find(|p| p.id == id) else {
             continue;
@@ -451,14 +448,7 @@ pub fn summarize_tips(profile: TipProfile, report: &diag::Report) -> TipsReport 
                 .find(|p| p.id == diag::ProbeId::UpdateHistory)
             {
                 state = tip_state(h.status);
-                for a in &h.assessments {
-                    technical.push_str(&format!("  history {:?}: {}\n", a.status, a.detail));
-                }
             }
-        }
-        technical.push_str(&format!("{id:?}: {:?} ({})\n", probe.status, probe.source));
-        for a in &probe.assessments {
-            technical.push_str(&format!("  {:?}: {}\n", a.status, a.detail));
         }
         let attention: Vec<&str> = probe
             .assessments
@@ -543,17 +533,7 @@ pub fn summarize_tips(profile: TipProfile, report: &diag::Report) -> TipsReport 
         TipState::Good => 2,
     };
     tips.sort_by_key(|t| rank(t.state));
-    for r in report.recommendations.iter().take(24) {
-        technical.push_str(&format!("{}: {}\n", r.rule.id, r.reason));
-    }
-    if technical.len() > 8000 {
-        technical.truncate(technical.floor_char_boundary(8000));
-    }
-    TipsReport {
-        profile,
-        tips,
-        technical,
-    }
+    TipsReport { profile, tips }
 }
 
 pub fn run_tips(profile: TipProfile) -> TipsReport {

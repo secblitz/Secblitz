@@ -143,6 +143,8 @@ pub enum Phase {
 
 type Request = (Job, stream::UnboundedSender<Event>);
 
+const STOPPED: &str = "The engine stopped unexpectedly.";
+
 #[derive(Clone)]
 pub struct Worker {
     jobs: mpsc::Sender<Request>,
@@ -187,8 +189,20 @@ impl Worker {
                         }
                     }
                 };
+                for (job, reply) in &inbox {
+                    let asked = job.clone();
+                    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run(session.as_mut(), job, &reply)
+                    }));
+                    if ran.is_err() {
+                        let _ = reply.unbounded_send(failed(&asked, STOPPED));
+                        break;
+                    }
+                }
+                drop(session);
+                // A job already queued when the engine broke still needs its answer, or it waits for ever.
                 for (job, reply) in inbox {
-                    run(session.as_mut(), job, &reply);
+                    let _ = reply.unbounded_send(failed(&job, STOPPED));
                 }
             })
             .expect("spawn engine thread");
@@ -207,7 +221,7 @@ impl Worker {
     pub fn run(&self, job: Job) -> impl Stream<Item = Event> + Send + 'static {
         let (tx, rx) = stream::unbounded();
         if let Err(mpsc::SendError((job, tx))) = self.jobs.send((job, tx)) {
-            let _ = tx.unbounded_send(failed(&job, "The engine stopped unexpectedly."));
+            let _ = tx.unbounded_send(failed(&job, STOPPED));
         }
         rx
     }
@@ -296,27 +310,29 @@ fn apply_in_batches(
         return session.apply(ids, progress);
     }
     let mut merged = Report::default();
+    let mut failure: Option<String> = None;
     for (n, batch) in batches.iter().enumerate() {
-        match session.apply(batch, progress) {
-            Ok(report) => {
-                merged.results.extend(report.results);
-                merged.findings = report.findings;
-                merged.transaction = report.transaction;
-                merged.readiness = report.readiness.or(merged.readiness);
-            }
-            Err(e) if n == 0 => return Err(e),
-            Err(e) => {
-                for id in batch {
-                    merged.results.push(secblitz::engine::Outcome {
-                        id: id.clone(),
-                        title: id.clone(),
-                        status: secblitz::model::CheckStatus::Error,
-                        detail: format!("{e:#}"),
-                        ..Default::default()
-                    });
+        if failure.is_none() {
+            match session.apply(batch, progress) {
+                Ok(report) => {
+                    merged.results.extend(report.results);
+                    merged.findings = report.findings;
+                    merged.transaction = merged.transaction.or(report.transaction);
+                    merged.readiness = report.readiness.or(merged.readiness);
+                    continue;
                 }
-                break;
+                Err(e) if n == 0 => return Err(e),
+                Err(e) => failure = Some(format!("{e:#}")),
             }
+        }
+        for id in batch {
+            merged.results.push(secblitz::engine::Outcome {
+                id: id.clone(),
+                title: id.clone(),
+                status: secblitz::model::CheckStatus::Error,
+                detail: failure.clone().unwrap_or_default(),
+                ..Default::default()
+            });
         }
     }
     Ok(merged)
@@ -405,6 +421,7 @@ mod tests {
         fail_audit: bool,
         picked: usize,
         audited_with: Arc<std::sync::Mutex<Vec<usize>>>,
+        broken: Option<&'static str>,
     }
 
     impl Fake {
@@ -458,7 +475,7 @@ mod tests {
                     ProgressStep::Result(CheckStatus::Applied),
                 ));
             }
-            if self.fail_apply {
+            if self.fail_apply || ids.iter().any(|id| Some(id.as_str()) == self.broken) {
                 anyhow::bail!("disk full");
             }
             Ok(report("apply"))
@@ -489,6 +506,7 @@ mod tests {
             Ok(report("undo_selected"))
         }
         fn history(&mut self) -> anyhow::Result<Vec<String>> {
+            assert!(self.broken != Some("history"), "engine bug");
             Ok(vec!["tx applied".into()])
         }
         fn can_start(&mut self, undo: bool) -> anyhow::Result<()> {
@@ -509,6 +527,14 @@ mod tests {
         fail_apply: bool,
         fail_audit: bool,
     ) -> (Worker, Log, Arc<std::sync::Mutex<Vec<usize>>>) {
+        worker_breaking(fail_apply, fail_audit, None)
+    }
+
+    fn worker_breaking(
+        fail_apply: bool,
+        fail_audit: bool,
+        broken: Option<&'static str>,
+    ) -> (Worker, Log, Arc<std::sync::Mutex<Vec<usize>>>) {
         let log = Log::default();
         let l = log.clone();
         let audited_with = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -521,6 +547,7 @@ mod tests {
                     fail_audit,
                     picked: 0,
                     audited_with: seen.clone(),
+                    broken,
                 }) as Box<dyn Session>)
             },
             || Ok(()),
@@ -609,6 +636,68 @@ mod tests {
         let (w, log) = worker(false, false);
         collect(&w, Job::Apply(vec!["a".into(), "b".into()]));
         assert_eq!(*log.lock().unwrap(), vec!["apply a,b", "audit"]);
+    }
+
+    #[test]
+    fn a_failed_later_batch_reports_every_id_it_did_not_reach() {
+        let (w, log, _) = worker_breaking(false, false, Some(secblitz::vbs::MEMORY_INTEGRITY));
+        let ids = vec![
+            "a".to_owned(),
+            secblitz::vbs::MEMORY_INTEGRITY.to_owned(),
+            secblitz::vbs::STACK_PROTECTION.to_owned(),
+        ];
+        let events = collect(&w, Job::Apply(ids));
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "apply a".to_owned(),
+                format!("apply {}", secblitz::vbs::MEMORY_INTEGRITY),
+                "audit".to_owned(),
+            ]
+        );
+        match events.last() {
+            Some(Event::Applied {
+                result: Ok(report), ..
+            }) => {
+                assert_eq!(report.transaction.as_deref(), Some("apply"));
+                let failed: Vec<_> = report
+                    .results
+                    .iter()
+                    .filter(|r| r.status == CheckStatus::Error && r.detail == "disk full")
+                    .map(|r| r.id.as_str())
+                    .collect();
+                assert_eq!(
+                    failed,
+                    [
+                        secblitz::vbs::MEMORY_INTEGRITY,
+                        secblitz::vbs::STACK_PROTECTION
+                    ]
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_crash_in_the_engine_answers_the_job_and_every_later_one() {
+        let (w, _, _) = worker_breaking(false, false, Some("history"));
+        let crashing = w.run(Job::History);
+        let queued = w.run(Job::Check);
+        let events = block_on(crashing.collect::<Vec<_>>());
+        assert!(
+            matches!(events.last(), Some(Event::History(Err(e))) if e == STOPPED),
+            "{events:?}"
+        );
+        let events = block_on(queued.collect::<Vec<_>>());
+        assert!(
+            matches!(events.last(), Some(Event::Checked(Err(e))) if e == STOPPED),
+            "{events:?}"
+        );
+        let events = collect(&w, Job::Check);
+        assert!(
+            matches!(events.last(), Some(Event::Checked(Err(e))) if e == STOPPED),
+            "{events:?}"
+        );
     }
 
     #[test]
@@ -775,6 +864,7 @@ mod tests {
                         fail_audit: false,
                         picked: 0,
                         audited_with: Arc::default(),
+                        broken: None,
                     }) as Box<dyn Session>)
                 } else {
                     Err(anyhow::Error::new(JournalDamaged {

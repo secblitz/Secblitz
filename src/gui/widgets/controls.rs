@@ -516,13 +516,39 @@ struct Segmented<'a> {
     selected: usize,
 }
 
+/// Room beside each label: the full amount, less when the tabs would not fit.
+fn seg_pad(text: f32, count: usize, room: f32) -> f32 {
+    let spare = room - text - theme::S1 * (count as f32 + 1.0);
+    (spare / (2.0 * count.max(1) as f32)).clamp(theme::S2, theme::S4)
+}
+
+/// Labels that fit their share keep their width; the longer ones split what is left and wrap.
+fn fit_widths(natural: &[f32], budget: f32) -> Vec<f32> {
+    let mut out = natural.to_vec();
+    if natural.iter().sum::<f32>() <= budget {
+        return out;
+    }
+    let mut order: Vec<usize> = (0..natural.len()).collect();
+    order.sort_by(|a, b| natural[*a].total_cmp(&natural[*b]));
+    let mut left = budget.max(0.0);
+    for (k, i) in order.into_iter().enumerate() {
+        out[i] = natural[i].min(left / (natural.len() - k) as f32);
+        left -= out[i];
+    }
+    out
+}
+
 impl Segmented<'_> {
     fn seg(&self, layout: Layout<'_>, i: usize) -> (f32, f32) {
         let left = layout.bounds().x;
+        let pad = layout
+            .children()
+            .next()
+            .map_or(theme::S4, |c| c.bounds().x - left - theme::S1);
         match layout.children().nth(i) {
             Some(c) => {
                 let b = c.bounds();
-                (b.x - theme::S4 - left, b.width + 2.0 * theme::S4)
+                (b.x - pad - left, b.width + 2.0 * pad)
             }
             None => (theme::S1, 0.0),
         }
@@ -567,25 +593,53 @@ impl Widget<Message, Theme, Renderer> for Segmented<'_> {
         tree.diff_children(&self.labels);
     }
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Shrink, Length::Fixed(theme::CONTROL))
+        Size::new(Length::Shrink, Length::Shrink)
     }
-    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, _: &layout::Limits) -> layout::Node {
-        let mut x = theme::S1;
-        let mut kids = Vec::with_capacity(self.labels.len());
-        for (i, label) in self.labels.iter_mut().enumerate() {
-            let node = label.as_widget_mut().layout(
-                &mut tree.children[i],
-                renderer,
-                &layout::Limits::new(Size::ZERO, Size::INFINITE),
-            );
-            let size = node.size();
-            kids.push(node.move_to(Point::new(
-                x + theme::S4,
-                theme::S1 + (theme::CONTROL_SMALL - size.height) / 2.0,
-            )));
-            x += size.width + 2.0 * theme::S4 + theme::S1;
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let mut nodes: Vec<layout::Node> = self
+            .labels
+            .iter_mut()
+            .zip(&mut tree.children)
+            .map(|(label, tree)| {
+                label.as_widget_mut().layout(
+                    tree,
+                    renderer,
+                    &layout::Limits::new(Size::ZERO, Size::INFINITE),
+                )
+            })
+            .collect();
+        let natural: Vec<f32> = nodes.iter().map(|n| n.size().width).collect();
+        let count = nodes.len();
+        let room = limits.max().width;
+        let pad = seg_pad(natural.iter().sum(), count, room);
+        let budget = room - theme::S1 * (count as f32 + 1.0) - 2.0 * pad * count as f32;
+        for (i, width) in fit_widths(&natural, budget).into_iter().enumerate() {
+            if width < natural[i] {
+                nodes[i] = self.labels[i].as_widget_mut().layout(
+                    &mut tree.children[i],
+                    renderer,
+                    &layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY)),
+                );
+            }
         }
-        layout::Node::with_children(Size::new(x, theme::CONTROL), kids)
+        let tallest = nodes
+            .iter()
+            .map(|n| n.size().height)
+            .fold(theme::LINE_BODY, f32::max);
+        let pill = theme::CONTROL_SMALL - theme::LINE_BODY + tallest;
+        let mut x = theme::S1;
+        let mut kids = Vec::with_capacity(count);
+        for node in nodes {
+            let size = node.size();
+            kids.push(node.move_to(Point::new(x + pad, theme::S1 + (pill - size.height) / 2.0)));
+            x += size.width + 2.0 * pad + theme::S1;
+        }
+        layout::Node::with_children(Size::new(x, pill + 2.0 * theme::S1), kids)
     }
     fn operate(
         &mut self,
@@ -634,11 +688,13 @@ impl Widget<Message, Theme, Renderer> for Segmented<'_> {
                 }
             }
         }
-        let before: Vec<f32> = st.hover.iter().map(Track::goal).collect();
+        let mut moved = false;
         for (i, h) in st.hover.iter_mut().enumerate() {
-            h.target(if hit == Some(i) { 1.0 } else { 0.0 });
+            let goal = if hit == Some(i) { 1.0 } else { 0.0 };
+            moved |= h.goal() != goal;
+            h.target(goal);
         }
-        if st.hover.iter().map(Track::goal).ne(before) {
+        if moved {
             shell.request_redraw();
         }
         match event {
@@ -680,15 +736,12 @@ impl Widget<Message, Theme, Renderer> for Segmented<'_> {
     fn mouse_interaction(
         &self,
         _: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
+        _: Layout<'_>,
+        _: mouse::Cursor,
         _: &Rectangle,
         _: &Renderer,
     ) -> mouse::Interaction {
-        match self.hit(layout, cursor) {
-            Some(i) if i != self.selected => mouse::Interaction::Pointer,
-            _ => mouse::Interaction::Idle,
-        }
+        mouse::Interaction::Idle
     }
     fn draw(
         &self,
@@ -725,7 +778,7 @@ impl Widget<Message, Theme, Renderer> for Segmented<'_> {
                             x: b.x + x,
                             y: b.y + theme::S1,
                             width: w,
-                            height: theme::CONTROL_SMALL,
+                            height: b.height - 2.0 * theme::S1,
                         },
                         border: Border {
                             radius: theme::R_SMALL.into(),
@@ -748,7 +801,7 @@ impl Widget<Message, Theme, Renderer> for Segmented<'_> {
                     x: b.x + px,
                     y: b.y + theme::S1,
                     width: pw,
-                    height: theme::CONTROL_SMALL,
+                    height: b.height - 2.0 * theme::S1,
                 },
                 border: Border {
                     radius: theme::R_SMALL.into(),
@@ -767,7 +820,7 @@ impl Widget<Message, Theme, Renderer> for Segmented<'_> {
                         x: b.x + x,
                         y: b.y + theme::S1,
                         width: w,
-                        height: theme::CONTROL_SMALL,
+                        height: b.height - 2.0 * theme::S1,
                     },
                     border: Border {
                         radius: theme::R_SMALL.into(),
@@ -819,7 +872,8 @@ where
                     .size(theme::BODY)
                     .line_height(line(theme::LINE_BODY))
                     .font(theme::MEDIUM)
-                    .wrapping(Wrapping::None),
+                    .align_x(Alignment::Center)
+                    .wrapping(Wrapping::WordOrGlyph),
             )
         })
         .collect();
@@ -836,6 +890,12 @@ where
 
 const SWITCH_W: f32 = 40.0;
 const SWITCH_H: f32 = 20.0;
+const SWITCH_TARGET_H: f32 = 32.0;
+
+/// A press a little around the switch still counts, so it is easy to hit.
+fn switch_target(b: Rectangle) -> Rectangle {
+    b.expand([(SWITCH_TARGET_H - b.height).max(0.0) / 2.0, theme::S1])
+}
 
 struct SwitchState {
     progress: Track,
@@ -908,7 +968,7 @@ impl Widget<Message, Theme, Renderer> for Switch<'_> {
     ) {
         let st = tree.state.downcast_mut::<SwitchState>();
         let enabled = self.on_toggle.is_some();
-        let over = enabled && cursor.is_over(layout.bounds());
+        let over = enabled && cursor.is_over(switch_target(layout.bounds()));
         if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_))) {
             st.focused = false;
         }
@@ -922,11 +982,17 @@ impl Widget<Message, Theme, Renderer> for Switch<'_> {
                 }
                 shell.capture_event();
             }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if over => {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerPressed { .. })
+                if over =>
+            {
                 st.pressed = true;
                 shell.capture_event();
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if st.pressed => {
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerLifted { .. })
+                if st.pressed =>
+            {
                 st.pressed = false;
                 if over {
                     if let Some(f) = &self.on_toggle {
@@ -935,6 +1001,7 @@ impl Widget<Message, Theme, Renderer> for Switch<'_> {
                 }
                 shell.capture_event();
             }
+            Event::Touch(touch::Event::FingerLost { .. }) => st.pressed = false,
             _ => {}
         }
         let before = (st.hover.goal(), st.grow.goal(), st.progress.goal());
@@ -964,16 +1031,12 @@ impl Widget<Message, Theme, Renderer> for Switch<'_> {
     fn mouse_interaction(
         &self,
         _: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
+        _: Layout<'_>,
+        _: mouse::Cursor,
         _: &Rectangle,
         _: &Renderer,
     ) -> mouse::Interaction {
-        if self.on_toggle.is_some() && cursor.is_over(layout.bounds()) {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::Idle
-        }
+        mouse::Interaction::Idle
     }
     fn draw(
         &self,
@@ -1560,6 +1623,39 @@ mod tests {
         assert_eq!(seg_key(&named(Named::ArrowRight), 2, 3), SegKey::Move(2));
         assert_eq!(seg_key(&named(Named::ArrowLeft), 1, 3), SegKey::Move(0));
         assert_eq!(seg_key(&named(Named::ArrowLeft), 0, 3), SegKey::Move(0));
+    }
+
+    #[test]
+    fn a_switch_answers_a_little_around_its_track() {
+        let track = Rectangle::new(Point::new(100.0, 50.0), Size::new(SWITCH_W, SWITCH_H));
+        let target = switch_target(track);
+        assert_eq!(target.height, SWITCH_TARGET_H);
+        assert_eq!(target.center(), track.center());
+        assert!(target.width > track.width);
+        let tall = Rectangle::new(Point::ORIGIN, Size::new(SWITCH_W, 40.0));
+        assert_eq!(switch_target(tall).height, 40.0);
+    }
+
+    #[test]
+    fn tabs_give_up_padding_before_their_labels_wrap() {
+        assert_eq!(seg_pad(200.0, 3, f32::INFINITY), theme::S4);
+        assert_eq!(seg_pad(200.0, 3, 1000.0), theme::S4);
+        let tight = seg_pad(200.0, 3, 280.0);
+        assert!(tight > theme::S2 && tight < theme::S4, "{tight}");
+        assert_eq!(seg_pad(200.0, 3, 210.0), theme::S2);
+        assert_eq!(seg_pad(0.0, 0, 100.0), theme::S4);
+    }
+
+    #[test]
+    fn only_the_longest_tab_labels_wrap() {
+        assert_eq!(fit_widths(&[50.0, 80.0], 200.0), vec![50.0, 80.0]);
+        assert_eq!(
+            fit_widths(&[50.0, 200.0, 300.0], 350.0),
+            vec![50.0, 150.0, 150.0]
+        );
+        assert_eq!(fit_widths(&[100.0, 100.0], 120.0), vec![60.0, 60.0]);
+        assert_eq!(fit_widths(&[100.0], -5.0), vec![0.0]);
+        assert!(fit_widths(&[], 10.0).is_empty());
     }
 
     #[test]

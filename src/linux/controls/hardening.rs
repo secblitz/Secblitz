@@ -29,16 +29,18 @@ pub const PACKAGE_UNDO_REFUSED: &str =
     "Taking this back would also remove other software, so Secblitz left it alone.";
 pub const PACKAGE_FAILED: &str =
     "The processor update could not be installed. Check that this computer is online, then try again.";
+pub const PACKAGE_NOT_OFFERED: &str = "Your software sources do not offer the processor update. Turn on the firmware source in your software app's settings, then try again.";
 pub const PACKAGE_REMOVE_FAILED: &str =
     "The processor update could not be removed. Wait for any software installation to finish, then try again.";
 
-pub const SENTENCES: [&str; 7] = [
+pub const SENTENCES: [&str; 8] = [
     CRASH_REPORTS_NEED_IT,
     OVERRIDDEN,
     NO_OTHER_ADMIN,
     PACKAGE_REFUSED,
     PACKAGE_UNDO_REFUSED,
     PACKAGE_FAILED,
+    PACKAGE_NOT_OFFERED,
     PACKAGE_REMOVE_FAILED,
 ];
 
@@ -139,7 +141,7 @@ fn overridden(cx: &Cx, dropin: &str, sysctl: &str, wanted: u32) -> bool {
     last.is_some_and(|v| v.parse::<u32>().ok() != Some(wanted))
 }
 
-fn write_sysctl(cx: &Cx, want: &Items, def: &Def) -> Result<()> {
+pub(super) fn write_sysctl(cx: &Cx, want: &Items, def: &Def) -> Result<()> {
     let catalog = spec(def.id).ok_or_else(|| plain(UNRECOGNISED))?;
     for (key, sysctl) in def.keys {
         let Some(Item::Num(value)) = want.get(*key) else {
@@ -552,7 +554,13 @@ fn install_plan(cx: &Cx, package: &str) -> Result<Option<Vec<String>>> {
         Family::Debian => {
             let out = cx.run(APT_GET, &["-s", "install", package])?;
             if !out.success() {
-                return Err(plain(PACKAGE_FAILED));
+                let unknown = out.stderr.contains("Unable to locate package")
+                    || out.stderr.contains("has no installation candidate");
+                return Err(plain(if unknown {
+                    PACKAGE_NOT_OFFERED
+                } else {
+                    PACKAGE_FAILED
+                }));
             }
             let mut names = Vec::new();
             for line in out.stdout.lines() {

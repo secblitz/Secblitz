@@ -41,6 +41,7 @@ fn computer() -> FakeSys {
         "/run/systemd/resolve/stub-resolv.conf\n",
     );
     sys.reply(MKDIR, &["-p", DROPIN_DIR], 0, "");
+    sys.reply(MKDIR, &["-p", "-m", "0700", DIR], 0, "");
     sys.reply(SYSTEMCTL, &["try-restart", RESOLVED_UNIT], 0, "");
     sys.reply(
         SYSTEMCTL,
@@ -384,6 +385,28 @@ fn turning_web_protection_on_starts_the_filter_saves_the_switches_and_sends_look
 }
 
 #[test]
+fn switches_from_an_older_reading_keep_the_sites_allowed_since() {
+    let sys = computer();
+    put(&sys, data("status.json"), &listening(NOW));
+    put(
+        &sys,
+        config_path(),
+        &Config {
+            allow: vec!["example.com".into()],
+            ..on()
+        },
+    );
+    let older = Config {
+        tracking: true,
+        ..on()
+    };
+    apply(&sys, older, || NOW).unwrap();
+    let now_saved = saved(&sys);
+    assert!(now_saved.tracking);
+    assert_eq!(now_saved.allow, ["example.com"]);
+}
+
+#[test]
 fn the_config_file_sits_in_the_filters_own_folder() {
     assert_eq!(config_path(), PathBuf::from(CONFIG));
     assert_eq!(
@@ -469,6 +492,15 @@ fn a_site_is_allowed_and_let_through_once_and_taken_back_in_the_saved_settings()
 }
 
 #[test]
+fn a_damaged_settings_file_is_never_replaced_by_everything_off() {
+    let sys = computer();
+    sys.file(CONFIG, b"{\"ads\":tru");
+    assert!(allow_site(&sys, "example.com", NOW).is_err());
+    assert!(pause_web(&sys, PauseFor::Hour, NOW).is_err());
+    assert_eq!(file(&sys, CONFIG).unwrap(), "{\"ads\":tru");
+}
+
+#[test]
 fn a_name_that_is_not_a_website_is_refused_before_anything_is_saved() {
     let sys = computer();
     put(&sys, config_path(), &on());
@@ -506,23 +538,25 @@ fn pausing_stores_the_end_of_the_pause_and_resuming_clears_it() {
     assert!(c.ads);
 }
 
+struct NoFolder(FakeSys);
+
+impl Sys for NoFolder {
+    fn run(&self, p: &'static str, a: &[&str]) -> Result<crate::linux::cmd::Output> {
+        self.0.run(p, a)
+    }
+    fn read(&self, p: &std::path::Path) -> Result<Option<Vec<u8>>> {
+        self.0.read(p)
+    }
+    fn write_atomic(&self, _: &std::path::Path, _: &[u8], _: u32) -> Result<()> {
+        anyhow::bail!("No such folder")
+    }
+    fn remove(&self, p: &std::path::Path) -> Result<()> {
+        self.0.remove(p)
+    }
+}
+
 #[test]
 fn saving_without_the_filters_folder_gives_a_plain_sentence() {
-    struct NoFolder(FakeSys);
-    impl Sys for NoFolder {
-        fn run(&self, p: &'static str, a: &[&str]) -> Result<crate::linux::cmd::Output> {
-            self.0.run(p, a)
-        }
-        fn read(&self, p: &std::path::Path) -> Result<Option<Vec<u8>>> {
-            self.0.read(p)
-        }
-        fn write_atomic(&self, _: &std::path::Path, _: &[u8], _: u32) -> Result<()> {
-            anyhow::bail!("No such folder")
-        }
-        fn remove(&self, p: &std::path::Path) -> Result<()> {
-            self.0.remove(p)
-        }
-    }
     let sys = NoFolder(computer());
     assert_eq!(
         allow_site(&sys, "example.com", NOW)
@@ -530,6 +564,32 @@ fn saving_without_the_filters_folder_gives_a_plain_sentence() {
             .to_string(),
         COULD_NOT_SAVE
     );
+}
+
+#[test]
+fn a_site_allowed_before_the_filter_ever_ran_makes_its_folder_first() {
+    let sys = computer();
+    allow_site(&sys, "example.com", NOW).unwrap();
+    assert!(ran(&sys).contains(&format!("{MKDIR} -p -m 0700 {DIR}")));
+    assert_eq!(saved(&sys).allow, ["example.com"]);
+}
+
+#[test]
+fn a_filter_started_for_settings_that_could_not_be_saved_is_stopped_again() {
+    let stopped = NoFolder(computer());
+    stopped.0.reply(
+        SYSTEMCTL,
+        &["show", "--property=LoadState,ActiveState", UNIT],
+        0,
+        "LoadState=loaded\nActiveState=inactive\n",
+    );
+    let error = apply(&stopped, on(), || NOW).unwrap_err();
+    assert_eq!(error.to_string(), COULD_NOT_SAVE);
+    assert!(ran(&stopped.0).iter().any(|c| c.contains("disable --now")));
+
+    let running = NoFolder(computer());
+    apply(&running, on(), || NOW).unwrap_err();
+    assert!(ran(&running.0).iter().all(|c| !c.contains("disable")));
 }
 
 #[test]

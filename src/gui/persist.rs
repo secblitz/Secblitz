@@ -50,6 +50,15 @@ pub fn persist(
     });
 }
 
+/// Adds a history line and drops the saved check, after any earlier queued write.
+pub fn record_and_forget(dir: Option<PathBuf>, entry: app::history::Entry) {
+    let Some(dir) = dir else { return };
+    write_state(move || {
+        let _ = app::history::record(&dir, &entry);
+        app::last_check::forget(&dir);
+    });
+}
+
 pub fn forget_check(dir: Option<PathBuf>) {
     let Some(dir) = dir else { return };
     write_state(move || app::last_check::forget(&dir));

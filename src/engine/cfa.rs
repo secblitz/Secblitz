@@ -128,6 +128,10 @@ impl Engine {
                 CheckStatus::Restored => self.cfa_update(|record| {
                     record.remove(key);
                 }),
+                CheckStatus::Unchanged if r.detail == super::revert::ALREADY_BACK => self
+                    .cfa_update(|record| {
+                        record.remove(key);
+                    }),
                 _ => {}
             }
         }

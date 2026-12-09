@@ -113,10 +113,15 @@ pub fn write_countme(cx: &Cx, want: &Items) -> Result<()> {
             if changes.is_empty() {
                 return Ok(());
             }
-            let record: Vec<String> = changes
+            let mut record = cx.memo_read(COUNTME_MEMO)?.unwrap_or_default();
+            for line in changes
                 .iter()
                 .flat_map(|(p, _, secs)| secs.iter().map(move |s| format!("{p} {s}")))
-                .collect();
+            {
+                if !record.contains(&line) {
+                    record.push(line);
+                }
+            }
             cx.memo_write(COUNTME_MEMO, &record)?;
             for (path, text, sections) in changes {
                 let mut text = text;
@@ -228,8 +233,9 @@ pub fn write_connectivity(cx: &Cx, want: &Items) -> Result<()> {
     if on > 1 {
         return Err(plain(UNRECOGNISED));
     }
-    cx.remove(CONNECTIVITY_DROPIN)?;
-    let texts = nm_files(cx)?.ok_or_else(|| plain(NO_NETWORK_MANAGER))?;
+    let texts = cx
+        .read_without(CONNECTIVITY_DROPIN, || nm_files(cx))?
+        .ok_or_else(|| plain(NO_NETWORK_MANAGER))?;
     if connectivity_on(&texts) != (on == 1) {
         if on == 1 {
             return Err(plain(CHANGE_FAILED));
@@ -303,9 +309,12 @@ pub fn write_wifi_mac(cx: &Cx, want: &Items) -> Result<()> {
     if !mac_ok(&value) {
         return Err(plain(UNRECOGNISED));
     }
-    cx.remove(WIFI_MAC_DROPIN)?;
-    let texts = nm_files(cx)?.ok_or_else(|| plain(NO_NETWORK_MANAGER))?;
-    if wifi_mac(&texts)? != value {
+    let now = cx
+        .read_without(WIFI_MAC_DROPIN, || {
+            nm_files(cx)?.map(|texts| wifi_mac(&texts)).transpose()
+        })?
+        .ok_or_else(|| plain(NO_NETWORK_MANAGER))?;
+    if now != value {
         if !matches!(value.as_str(), "stable" | "random") {
             return Err(plain(CHANGE_FAILED));
         }

@@ -5,7 +5,7 @@ use crate::app::worker::{self, Job};
 use crate::gui::icons::Icon;
 use crate::gui::theme::{self, Palette, Tone};
 use crate::gui::widgets::progress;
-use crate::gui::widgets::{self};
+use crate::gui::widgets::{self, ButtonKind};
 use crate::gui::{blocking, Ctx, Message, Page};
 use crate::i18n::Lang;
 use iced::widget::canvas::Cache;
@@ -46,7 +46,7 @@ struct Data {
     scores: Vec<DayScore>,
     points: Vec<(u64, f32)>,
     latest: Option<(usize, usize)>,
-    removed: usize,
+    removed: Option<usize>,
     days: Vec<Day>,
 }
 
@@ -66,7 +66,7 @@ fn progress(scores: &[DayScore]) -> Progress {
 }
 
 impl Data {
-    fn of(entries: &[Entry], removed: usize) -> Self {
+    fn of(entries: &[Entry], removed: Option<usize>) -> Self {
         let scores = log::daily_scores(entries, TREND_POINTS);
         Self {
             points: scores.iter().map(|s| (s.day, s.ratio())).collect(),
@@ -84,7 +84,7 @@ impl Data {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    Loaded(Vec<Entry>, usize),
+    Loaded(Vec<Entry>, Option<usize>),
     ShowMore,
     ToggleDay(u64),
 }
@@ -94,15 +94,11 @@ fn refresh(ctx: &Ctx) -> Task<Message> {
         Some(dir) => Task::perform(
             blocking(move || {
                 crate::gui::wait_persisted();
-                let removed = debloat::journal::still_removed(
-                    &debloat::journal::load_from(&dir.join(debloat::journal::FILE)),
-                    debloat::catalog().len(),
-                );
-                (log::load(&dir), removed.len())
+                (log::load(&dir), removed_apps(&dir))
             }),
             |(e, removed)| Message::History(Msg::Loaded(e, removed)),
         ),
-        None => Task::done(Message::History(Msg::Loaded(Vec::new(), 0))),
+        None => Task::done(Message::History(Msg::Loaded(Vec::new(), None))),
     };
     let engine = Task::run(ctx.worker.run(Job::History), Message::Worker);
     Task::batch([load, engine])
@@ -130,8 +126,7 @@ pub fn on_worker(state: &mut State, event: &worker::Event, ctx: &mut Ctx) -> Tas
     }
 }
 
-pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
-    let _ = ctx;
+pub fn update(state: &mut State, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Loaded(entries, removed) => {
             state.data = Some(Data::of(&entries, removed));
@@ -199,9 +194,32 @@ fn date_fn(lang: Lang) -> &'static dyn Fn(u64) -> String {
     }
 }
 
-/// Only Windows can put removed apps back.
+/// How many apps Secblitz removed are still gone.
+fn removed_apps(dir: &std::path::Path) -> Option<usize> {
+    if cfg!(target_os = "linux") {
+        return linux_removed_apps();
+    }
+    let journal = debloat::journal::load_from(&dir.join(debloat::journal::FILE));
+    Some(debloat::journal::still_removed(&journal, debloat::catalog().len()).len())
+}
+
+/// On Linux the helper keeps the record of removed apps.
+#[cfg(target_os = "linux")]
+fn linux_removed_apps() -> Option<usize> {
+    crate::linux_bus::cleanup::removed(&mut crate::linux_bus::client::DbusTransport::system())
+        .map(|r| r.len())
+        .map_err(|e| eprintln!("Could not list the removed apps: {e:#}"))
+        .ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linux_removed_apps() -> Option<usize> {
+    None
+}
+
+/// Removed apps can be put back on Windows and installed again on Linux.
 fn shows_removed_apps(os: secblitz::os::Os) -> bool {
-    os == secblitz::os::Os::Windows
+    os != secblitz::os::Os::Macos
 }
 
 fn removed_text(ctx: &Ctx, removed: usize) -> String {
@@ -357,6 +375,7 @@ pub fn view<'a>(state: &'a State, ctx: &'a Ctx) -> Element<'a, Message> {
             Tone::Good,
             &data.points,
             &state.chart,
+            ctx.lang,
             date_fn(ctx.lang),
             CHART_HEIGHT,
         ),
@@ -395,14 +414,20 @@ pub fn view<'a>(state: &'a State, ctx: &'a Ctx) -> Element<'a, Message> {
         Some(Ok(_)) if can_undo(state) => (ctx.t("Go back to how things were before."), true),
         Some(Ok(_)) => (ctx.t("There's nothing to undo yet."), false),
     };
-    let undo_trailing: Element<'a, Message> = if undo_enabled && !ctx.busy {
-        widgets::overflow_menu(
-            p,
-            vec![(Icon::Undo, ctx.t("Undo…"), Message::ReviewUndo, true)],
-        )
-    } else {
-        nothing()
+    let undo_button = |label: &str, message: Message| -> Element<'a, Message> {
+        if undo_enabled {
+            widgets::action(
+                p,
+                ButtonKind::Secondary,
+                ctx.t(label),
+                None,
+                (!ctx.busy).then_some(message),
+            )
+        } else {
+            nothing()
+        }
     };
+    let undo_trailing = undo_button("Undo…", Message::ReviewUndo);
     let undo = widgets::row_item(
         p,
         Some(Icon::Undo),
@@ -412,14 +437,7 @@ pub fn view<'a>(state: &'a State, ctx: &'a Ctx) -> Element<'a, Message> {
         None,
     );
 
-    let choose_trailing: Element<'a, Message> = if undo_enabled && !ctx.busy {
-        widgets::overflow_menu(
-            p,
-            vec![(Icon::Undo, ctx.t("Choose…"), Message::PutBackChosen, true)],
-        )
-    } else {
-        nothing()
-    };
+    let choose_trailing = undo_button("Choose…", Message::PutBackChosen);
     let choose = widgets::row_item(
         p,
         Some(Icon::Undo),
@@ -433,7 +451,7 @@ pub fn view<'a>(state: &'a State, ctx: &'a Ctx) -> Element<'a, Message> {
         p,
         Some(Icon::Package),
         ctx.t("Removed apps"),
-        Some(removed_text(ctx, data.removed)),
+        Some(removed_text(ctx, data.removed.unwrap_or_default())),
         widgets::overflow_menu(
             p,
             vec![(
@@ -446,7 +464,7 @@ pub fn view<'a>(state: &'a State, ctx: &'a Ctx) -> Element<'a, Message> {
         None,
     );
     let mut quick = column![undo, choose].spacing(theme::S1);
-    if shows_removed_apps(secblitz::os::Os::CURRENT) {
+    if shows_removed_apps(secblitz::os::Os::CURRENT) && data.removed.is_some() {
         quick = quick.push(removed);
     }
 
@@ -479,10 +497,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_windows_lists_removed_apps() {
+    fn windows_and_linux_list_removed_apps() {
         use secblitz::os::Os;
         assert!(shows_removed_apps(Os::Windows));
-        assert!(!shows_removed_apps(Os::Linux));
+        assert!(shows_removed_apps(Os::Linux));
         assert!(!shows_removed_apps(Os::Macos));
     }
 
@@ -519,9 +537,9 @@ mod tests {
                 e(3, Kind::Debloat, 0, 0, 1),
                 e(4, Kind::Check, 4, 5, 0),
             ],
-            1,
+            Some(1),
         );
-        assert_eq!(d.removed, 1);
+        assert_eq!(d.removed, Some(1));
         assert_eq!(d.latest, Some((4, 5)));
         assert_eq!(d.points.len(), 1, "four checks on one day are one point");
         assert_eq!(d.scores[0].protected, 4);
@@ -529,7 +547,7 @@ mod tests {
 
     #[test]
     fn the_chart_card_follows_how_many_days_have_a_result() {
-        let none = Data::of(&[e(1, Kind::Debloat, 0, 0, 2)], 0);
+        let none = Data::of(&[e(1, Kind::Debloat, 0, 0, 2)], None);
         assert_eq!(progress(&none.scores), Progress::Nothing);
 
         let one_day = Data::of(
@@ -538,7 +556,7 @@ mod tests {
                 e(20, Kind::Check, 5, 5, 0),
                 e(30, Kind::Check, 5, 5, 0),
             ],
-            0,
+            None,
         );
         assert!(matches!(
             progress(&one_day.scores),
@@ -550,7 +568,7 @@ mod tests {
                 e(10, Kind::Check, 3, 5, 0),
                 e(50 * DAY, Kind::Check, 5, 5, 0),
             ],
-            0,
+            None,
         );
         assert_eq!(progress(&two_days.scores), Progress::Line);
         assert_eq!(two_days.points.len(), 2);
@@ -563,7 +581,7 @@ mod tests {
                 e(DAY * 3, Kind::Check, 4, 4, 0),
                 e(DAY * 9, Kind::Check, 1, 4, 0),
             ],
-            0,
+            None,
         );
         assert_eq!(d.points[0].1, 1.0);
         assert_eq!(d.points[1].1, 0.25);

@@ -44,6 +44,7 @@ fn app() -> App {
         lang: Lang::En,
         broker: None,
         start: None,
+        check: false,
     });
     // Whether the what's new note opens depends on this PC's earlier use of Secblitz.
     app.whats_new = false;
@@ -354,27 +355,46 @@ fn settings_secblitz_changed_come_first_and_nothing_starts_chosen() {
 #[test]
 fn a_chosen_selection_acts_on_the_rows_shown_and_is_pruned_by_a_new_check() {
     let (mut app, ids) = app_with_undoable(3);
-    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectAll)));
+    let mut topics: Vec<Topic> = Vec::new();
+    for t in ids.iter().map(|id| Topic::of(id)) {
+        if !topics.contains(&t) {
+            topics.push(t);
+        }
+    }
+    let every_topic = |app: &mut App, all: bool| {
+        for t in &topics {
+            drop(app.update(Message::Fixes(if all {
+                fixes::Msg::UndoSelectTopic(*t)
+            } else {
+                fixes::Msg::UndoSelectNoneTopic(*t)
+            })));
+        }
+    };
+    every_topic(&mut app, true);
     assert_eq!(fixes::undo_selected_ids(&app.fixes).len(), 3);
-    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectNone)));
+    every_topic(&mut app, false);
     assert!(fixes::undo_selected_ids(&app.fixes).is_empty());
 
+    let topic = Topic::of(&ids[0]);
     type_into_protection(&mut app, &ids[0]);
-    let shown = fixes::shown_undoable(&app.fixes, &app.ctx);
+    let shown: Vec<String> = fixes::shown_undoable(&app.fixes, &app.ctx)
+        .into_iter()
+        .filter(|id| Topic::of(id) == topic)
+        .collect();
     assert!(shown.contains(&ids[0]) && shown.len() < 3, "{shown:?}");
-    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectAll)));
+    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectTopic(topic))));
     let mut want = shown.clone();
     want.sort();
     assert_eq!(
         fixes::undo_selected_ids(&app.fixes),
         want,
-        "only what the search shows"
+        "only what the search shows in that topic"
     );
     type_into_protection(&mut app, "");
-    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectAll)));
+    every_topic(&mut app, true);
     assert_eq!(fixes::undo_selected_ids(&app.fixes).len(), 3);
     type_into_protection(&mut app, &ids[0]);
-    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectNone)));
+    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectNoneTopic(topic))));
     let left = fixes::undo_selected_ids(&app.fixes);
     assert!(
         !left.contains(&ids[0]) && left.len() == 3 - shown.len(),
@@ -809,6 +829,62 @@ fn the_tools_tabs_fit_the_narrowest_window_in_every_language_with_work_on_every_
 }
 
 #[test]
+fn the_remove_apps_tabs_fit_the_narrowest_window_in_every_language() {
+    for bytes in theme::FONT_FILES {
+        iced::advanced::graphics::text::font_system()
+            .write()
+            .expect("font system")
+            .load_font(std::borrow::Cow::Borrowed(bytes));
+    }
+    let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+        theme::REGULAR,
+        14.0.into(),
+        Some("tiny-skia"),
+    ))
+    .expect("tiny-skia renderer");
+    let mut app = app();
+    let room = (theme::WINDOW_MIN_WIDTH - 232.0 - 2.0 * theme::S10 - 16.0).min(PAGE_MAX_WIDTH);
+    for lang in [Lang::En, Lang::Es, Lang::Fr, Lang::De, Lang::Pt, Lang::It] {
+        app.ctx.lang = lang;
+        let options = [
+            app.ctx.t("Apps to remove"),
+            format!("{} (12)", app.ctx.t("Removed apps")),
+            app.ctx.t("Ads and tips"),
+            app.ctx.t("Free up space"),
+        ]
+        .into_iter()
+        .enumerate()
+        .collect::<Vec<_>>();
+        let mut element = widgets::segmented(app.ctx.palette, &options, 0, |_| {
+            Message::Toast(String::new(), Tone::Good)
+        });
+        let mut tree = Tree::new(&element);
+        let node = element.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &Limits::new(iced::Size::ZERO, iced::Size::new(room, f32::INFINITY)),
+        );
+        let size = node.size();
+        assert!(
+            size.width <= room + 0.5,
+            "{lang:?}: {} wide, {room} is free",
+            size.width
+        );
+        assert!(
+            size.height <= theme::CONTROL + theme::LINE_BODY + 0.5,
+            "{lang:?}: {} tall",
+            size.height
+        );
+        for label in node.children() {
+            assert!(
+                label.bounds().x + label.bounds().width <= size.width,
+                "{lang:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn picking_a_tools_tab_changes_only_that_choice() {
     let mut app = app();
     app.ctx.lang = Lang::De;
@@ -860,7 +936,7 @@ fn the_history_page_draws_with_no_days_one_day_two_days_and_a_month() {
     let mut app = app();
     app.page = Page::History;
     for entries in sets {
-        drop(app.update(Message::History(history::Msg::Loaded(entries, 0))));
+        drop(app.update(Message::History(history::Msg::Loaded(entries, Some(0)))));
         for lang in [Lang::En, Lang::De] {
             app.ctx.lang = lang;
             lays_out(&mut app, &renderer);
@@ -1333,6 +1409,55 @@ fn a_setting_secblitz_fixed_that_is_off_again_is_counted_and_chosen() {
         "other settings are not swept along"
     );
     drop(app.view());
+}
+
+#[test]
+fn a_new_check_keeps_the_fixes_the_person_chose() {
+    let mut app = app();
+    let sync = |app: &mut App| drop(app.update(Message::Fixes(fixes::Msg::Search(String::new()))));
+    let toggle = |app: &mut App, id: &str| {
+        drop(app.update(Message::Fixes(fixes::Msg::Toggle(id.into()))));
+    };
+    all_protected_except(
+        &mut app,
+        &["defender.pua", "net.llmnr", "privacy.advertising_id"],
+    );
+    sync(&mut app);
+    assert_eq!(
+        fixes::selected_ids(&app.fixes),
+        ["defender.pua", "net.llmnr"],
+        "a choice is never picked for the person"
+    );
+    toggle(&mut app, "net.llmnr");
+    toggle(&mut app, "privacy.advertising_id");
+
+    all_protected_except(
+        &mut app,
+        &[
+            "defender.pua",
+            "net.llmnr",
+            "privacy.advertising_id",
+            "defender.script_nis",
+        ],
+    );
+    sync(&mut app);
+    assert_eq!(
+        fixes::selected_ids(&app.fixes),
+        [
+            "defender.pua",
+            "defender.script_nis",
+            "privacy.advertising_id"
+        ],
+        "what was chosen stays chosen, and only a new recommended fix is added"
+    );
+
+    all_protected_except(&mut app, &["net.llmnr", "privacy.advertising_id"]);
+    sync(&mut app);
+    assert_eq!(
+        fixes::selected_ids(&app.fixes),
+        ["privacy.advertising_id"],
+        "fixes no longer offered drop out"
+    );
 }
 
 #[test]
@@ -1831,6 +1956,30 @@ fn browser_add_ons_start_unpicked_and_only_the_picked_ones_are_turned_off() {
     drop(app.update(Message::Fix(fixflow::Msg::Cancel)));
     drop(app.update(Message::ReviewFixes(vec![id.into()])));
     assert!(fixflow::addons_waiting(&app.fix), "picks do not carry over");
+
+    drop(app.update(Message::Fix(fixflow::Msg::Cancel)));
+    let report = app.ctx.report.clone().expect("a report");
+    let other = app::flow::candidates(&report, &app.ctx.catalog.available)
+        .into_iter()
+        .find(|c| c != id)
+        .expect("another fix to make");
+    drop(app.update(Message::ReviewFixes(vec![id.into(), other.clone()])));
+    assert!(
+        !fixflow::addons_waiting(&app.fix),
+        "the other fix can go ahead"
+    );
+    drop(app.view());
+    drop(app.update(Message::Fix(fixflow::Msg::Confirm)));
+    drop(app.update(Message::Worker(worker::Event::Preflight {
+        undo: false,
+        result: Ok(()),
+    })));
+    assert_eq!(fixflow::stage_name(&app.fix), "working");
+    assert_eq!(
+        fixflow::plan_ids(&app.fix),
+        vec![other],
+        "with no add-on picked, the add-on step is not listed as work"
+    );
 }
 
 #[test]

@@ -1574,6 +1574,7 @@ mod tests {
             lang,
             broker: None,
             start: None,
+            check: false,
         });
         let (_, title, lines, confirm) =
             sheet_text(&app.tools, &app.ctx, Sheet::Renewal { bitlocker });

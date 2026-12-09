@@ -8,9 +8,13 @@ pub const COULDNT_READ: &str = "We couldn't read this from Windows. Check again 
 pub const HELP_WHAT_IT_DOES: &str = "Secblitz checks the security and privacy settings of your computer and your web browsers. It shows what could be safer and fixes it when you say yes. It can also remove apps you don't want and block dangerous websites.";
 pub const HELP_BRING_BACK: &str = "Open Clean up apps, then the Removed apps tab, and choose Restore next to the app. If Secblitz didn't keep a copy, it gets the app from the Microsoft Store, which needs an internet connection.";
 pub const HELP_VERSIONS: &str = "Your Secblitz and Windows versions and a few settings";
+pub const HELP_STOP_QUESTION: &str = "How do I stop background checks or the icon near the clock?";
+pub const HELP_STOP_ANSWER: &str = "Open Settings and stay on General. Turn off Check my computer automatically to stop background checks. Turn off System tray icon to hide the small shield near the clock.";
+pub const START_FRESH_FAILED: &str =
+    "Windows wouldn't let Secblitz move the files. Close Secblitz everywhere and try again.";
 
 /// (Windows sentence, Linux sentence, macOS sentence)
-pub const ROWS: [(&str, &str, &str); 7] = [
+pub const ROWS: [(&str, &str, &str); 10] = [
     (
         WORTH_A_LOOK_NOTE,
         "You do these in your computer's own settings. We show what to do.",
@@ -45,6 +49,21 @@ pub const ROWS: [(&str, &str, &str); 7] = [
         HELP_VERSIONS,
         "Your Secblitz and Linux versions and a few settings",
         "Your Secblitz and macOS versions and a few settings",
+    ),
+    (
+        HELP_STOP_QUESTION,
+        "How do I stop Secblitz looking for updates?",
+        "How do I stop background checks?",
+    ),
+    (
+        HELP_STOP_ANSWER,
+        "Open Settings and stay on General. Turn off Look for updates automatically, and Secblitz stops looking for a newer version once a day.",
+        "Open Settings and stay on General. Turn off Check my computer automatically to stop background checks.",
+    ),
+    (
+        START_FRESH_FAILED,
+        "Your computer wouldn't let Secblitz move the files. Close Secblitz everywhere and try again.",
+        "Your computer wouldn't let Secblitz move the files. Close Secblitz everywhere and try again.",
     ),
 ];
 

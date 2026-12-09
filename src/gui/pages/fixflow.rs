@@ -1,5 +1,5 @@
 //! Fix / undo flow drawn over any page: review sheet → working → result.
-use super::fixes::row_text;
+use super::fixes::{needs_restart, row_text};
 use crate::app::flow::{self, Summary, SummaryKind};
 use crate::app::worker::{self, Job, Phase};
 use crate::gui::icons::Icon;
@@ -244,7 +244,7 @@ fn notices_of(id: &str) -> secblitz::hardening::Notices {
     )
 }
 
-fn plan_row(ctx: &Ctx, id: &str, with_impact: bool) -> PlanRow {
+fn plan_row(ctx: &Ctx, id: &str) -> PlanRow {
     let notices = notices_of(id);
     let impact = secblitz::advice::control_impact(id);
     let items = ctx
@@ -265,10 +265,10 @@ fn plan_row(ctx: &Ctx, id: &str, with_impact: bool) -> PlanRow {
     PlanRow {
         id: id.to_owned(),
         name: ctx.lang.control(id),
-        line: (with_impact && !lines.is_empty()).then(|| lines.join("\n")),
-        restart: ctx.catalog.restart.iter().any(|x| x == id) || notices.restart,
-        managed: with_impact && notices.managed,
-        undoable: !with_impact || notices.undoable,
+        line: (!lines.is_empty()).then(|| lines.join("\n")),
+        restart: needs_restart(ctx, id),
+        managed: notices.managed,
+        undoable: notices.undoable,
     }
 }
 
@@ -308,7 +308,7 @@ pub fn open_fixes(state: &mut State, ids: Vec<String>, ctx: &mut Ctx) -> Task<Me
     if chosen.is_empty() {
         return Task::none();
     }
-    state.plan = chosen.iter().map(|id| plan_row(ctx, id, true)).collect();
+    state.plan = chosen.iter().map(|id| plan_row(ctx, id)).collect();
     state.stage = Stage::Review {
         ids: chosen,
         undo: false,
@@ -328,7 +328,7 @@ fn undo_row(ctx: &Ctx, id: &str) -> PlanRow {
                 ctx.t(impact)
             )
         }),
-        restart: ctx.catalog.restart.iter().any(|x| x == id),
+        restart: needs_restart(ctx, id),
         managed: false,
         undoable: true,
     }
@@ -381,12 +381,7 @@ pub fn open_undo(state: &mut State, ctx: &mut Ctx) -> Task<Message> {
     state.plan = ctx
         .report
         .as_deref()
-        .map(|r| {
-            r.undo_next
-                .iter()
-                .map(|id| plan_row(ctx, id, false))
-                .collect()
-        })
+        .map(|r| r.undo_next.iter().map(|id| undo_row(ctx, id)).collect())
         .unwrap_or_default();
     state.stage = Stage::Review {
         ids: Vec::new(),
@@ -551,6 +546,9 @@ fn start(state: &mut State, ids: Vec<String>, undo: bool, ctx: &mut Ctx) -> Task
     } else {
         apply_job(state, ids)
     };
+    if !undo && state.addons_picked.is_empty() {
+        state.plan.retain(|r| r.id != ADDONS);
+    }
     state.now = Instant::now();
     state.work = Clock::at(state.now);
     state.since = state.now;
@@ -1029,7 +1027,7 @@ fn plan_list<'a>(
     bounded(p, list.into())
 }
 
-fn addon_picker<'a>(state: &'a State, ctx: &'a Ctx) -> Element<'a, Message> {
+fn addon_picker<'a>(state: &'a State, ctx: &'a Ctx, only: bool) -> Element<'a, Message> {
     let p = ctx.palette;
     let mut list = column![].spacing(theme::S2);
     for addon in &state.addons {
@@ -1057,7 +1055,11 @@ fn addon_picker<'a>(state: &'a State, ctx: &'a Ctx) -> Element<'a, Message> {
     if state.addons_picked.is_empty() {
         c = c.push(widgets::small(
             p,
-            ctx.t("Tick at least one add-on to continue."),
+            ctx.t(if only {
+                "Tick at least one add-on to continue."
+            } else {
+                "If you tick none, all your add-ons stay on."
+            }),
         ));
     }
     c.into()
@@ -1085,7 +1087,7 @@ fn review_view<'a>(
         ctx.t("Fix {n} problems?").replace("{n}", &n.to_string())
     };
     let mut c = column![widgets::h2(p, title)].spacing(theme::S3);
-    let restart_label = ctx.t("Needs restart");
+    let restart_label = ctx.t("Restart needed");
     if chosen {
         let one = n == 1 && state.plan.len() <= 1;
         c = c.push(widgets::muted(
@@ -1129,6 +1131,15 @@ fn review_view<'a>(
             ));
             c = c.push(plan_list(ctx, &state.plan, &restart_label, &state.points));
         }
+        c = c.push(note(
+            p,
+            Icon::AlertTriangle,
+            ctx.t(if state.plan.len() == 1 {
+                "Your computer will be less protected after this. You can fix it again at any time."
+            } else {
+                "Your computer will be less protected after this. You can fix these again at any time."
+            }),
+        ));
         c = c.push(widgets::small(
             p,
             ctx.t("Anything you changed yourself since then is left as it is."),
@@ -1136,7 +1147,7 @@ fn review_view<'a>(
     } else {
         c = c.push(plan_list(ctx, &state.plan, &restart_label, &state.points));
         if !state.addons.is_empty() && ids.iter().any(|id| id == ADDONS) {
-            c = c.push(addon_picker(state, ctx));
+            c = c.push(addon_picker(state, ctx, ids.len() == 1));
         }
         if state.plan.iter().any(|r| r.restart) {
             c = c.push(note(
@@ -1645,6 +1656,7 @@ mod tests {
             lang: crate::i18n::Lang::En,
             broker: None,
             start: None,
+            check: false,
         });
         let mut state = State::default();
         let _ = update(&mut state, Msg::Point("plan:a".into()), &mut app.ctx);

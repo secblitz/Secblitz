@@ -90,10 +90,6 @@ pub fn status_details() -> Result<String> {
     Ok(serde_json::to_string(&query_status()?)?)
 }
 
-pub fn status() -> Result<()> {
-    query_status().map(|_| ())
-}
-
 pub fn run() -> Result<()> {
     #[cfg(windows)]
     {
@@ -204,7 +200,6 @@ mod tests {
         assert!(install().is_err());
         assert!(start().is_err());
         assert!(uninstall().is_err());
-        assert!(status().is_err());
         assert!(status_details().is_err());
         assert!(query_status().is_err());
         assert!(run().is_err());
