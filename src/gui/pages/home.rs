@@ -13,7 +13,7 @@ use iced::{Alignment, Element, Length, Subscription, Task};
 use secblitz::advice::{self, Group, NextStep};
 use secblitz::engine::Report;
 use secblitz::model::Probe;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy)]
 struct Count {
@@ -68,6 +68,8 @@ const LOW_DISK_BYTES: u64 = 5_000_000_000;
 const KEPT_LINES: usize = 8;
 const PROTECTED_ROWS: usize = 8;
 const ATTENTION_ROWS: usize = 4;
+const STILL_TICK: Duration = Duration::from_millis(250);
+const CLOCK_TICK: Duration = Duration::from_secs(20);
 
 pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
     match msg {
@@ -164,11 +166,41 @@ pub fn subscription(state: &State, ctx: &Ctx) -> Subscription<Message> {
     let live = ctx.checking.is_some()
         || state.count.is_some()
         || (ctx.checked_at != state.seen_check && ctx.report.is_some());
-    if live && anim::animating() {
-        iced::window::frames().map(|now| Message::Home(Msg::Frame(now)))
-    } else {
-        Subscription::none()
+    let every = match tick(live, anim::animating(), ctx.checked_at.is_some()) {
+        Tick::Frames => return iced::window::frames().map(|now| Message::Home(Msg::Frame(now))),
+        Tick::Every(every) => every,
+        Tick::Never => return Subscription::none(),
+    };
+    Subscription::run_with(every, ticks).map(|now| Message::Home(Msg::Frame(now)))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tick {
+    Frames,
+    Every(Duration),
+    Never,
+}
+
+/// Reduced motion still needs the check's progress lines, and an idle page its "Last checked" time.
+fn tick(live: bool, animating: bool, checked: bool) -> Tick {
+    match (live, animating) {
+        (true, true) => Tick::Frames,
+        (true, false) => Tick::Every(STILL_TICK),
+        (false, _) if checked => Tick::Every(CLOCK_TICK),
+        (false, _) => Tick::Never,
     }
+}
+
+fn ticks(every: &Duration) -> impl iced::futures::Stream<Item = Instant> {
+    let every = *every;
+    let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(every);
+        if tx.unbounded_send(Instant::now()).is_err() {
+            break;
+        }
+    });
+    rx
 }
 
 pub fn fills_window(ctx: &Ctx) -> bool {
@@ -629,7 +661,7 @@ fn assessed<'a>(state: &State, ctx: &'a Ctx, report: &'a Report) -> Element<'a, 
         page = page.push(later(2, web_card(ctx)));
     }
     let (count, labels) = protected_labels(report);
-    if count > 0 {
+    if count > 0 && !stale {
         page = page.push(later(3, protected_group(state, ctx, count, &labels)));
     }
     page.into()
@@ -828,6 +860,16 @@ mod tests {
             status: status.into(),
             ..Outcome::default()
         }
+    }
+
+    #[test]
+    fn the_page_keeps_ticking_without_animations_and_while_idle() {
+        assert_eq!(tick(true, true, false), Tick::Frames);
+        assert_eq!(tick(true, false, false), Tick::Every(STILL_TICK));
+        assert_eq!(tick(false, true, true), Tick::Every(CLOCK_TICK));
+        assert_eq!(tick(false, false, true), Tick::Every(CLOCK_TICK));
+        assert_eq!(tick(false, true, false), Tick::Never);
+        assert!(CLOCK_TICK < Duration::from_secs(60));
     }
 
     #[test]
