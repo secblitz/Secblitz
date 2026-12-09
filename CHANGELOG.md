@@ -9,6 +9,101 @@ dated version section when a release is prepared (see `docs/RELEASING.md`).
 
 ## [Unreleased]
 
+### Changed
+- Closing Secblitz while it is making changes now tells you to wait until they are done instead of doing nothing.
+- Secblitz uses less power while idle on Linux and redraws pages with less work in every language.
+- Switches are easier to click, work with touch screens and keep the normal pointer, like buttons do.
+- History shows Undo and Choose as buttons, which stay visible but greyed out while Secblitz is busy.
+- On Linux, History now shows how many apps are removed, with a link to manage them.
+- On Linux, turning off location sharing is now an optional choice, so maps and weather keep working unless you pick it.
+- Undoing your last fixes now warns that your computer will be less protected and lists what each fix guarded against.
+- Fixes you ticked stay ticked after a new check, and only newly found recommended fixes are added.
+- Pause until restart now lasts until the computer restarts, and the page always shows the pause the way web protection applies it.
+- Allowing a blocked scam, pop-up, adult or gambling site for good now asks first and says it stays allowed until you remove it.
+- On Linux, web protection no longer downloads a block list meant only for Windows, and it never blocks Linux update servers or online checks.
+- Free up space shows a Measure again button when a size could not be measured.
+- Free up space says "At least" when only part of a size could be measured.
+- Command line messages about the background checks use plain words.
+- When work or school controls the camera, microphone or location setting, Secblitz now says so.
+- The computer health tips finish sooner, and fewer of them are skipped on slow computers.
+- Checking memory integrity and kernel stack protection is faster because the slow details are read once per check.
+
+### Fixed
+- Secblitz can be closed again if a background task stopped partway through.
+- The Settings page no longer keeps spinning on Updates and automatic checks if you change the tray icon while the page is still loading.
+- Account settings that could not be checked are checked again when you open Tools again.
+- The title of the web warning window now appears in your language.
+- On Linux, Secblitz now turns its animations off when you turn off animations or ask for reduced motion in your desktop settings.
+- Chart dates and counts switch to your new language as soon as you change it.
+- Tabs with long names now fit in a narrow window instead of running past the edge.
+- The More menu closes when you press Tab, touch the screen or click anywhere outside it, and it is wide enough for its longest item.
+- Dragging a picture now stops when you switch to another window.
+- On Linux the support file now hides your user name, full name and computer name.
+- On Linux the support file names your system and includes removed apps, web protection and background service details.
+- On Linux the support file is saved to your own Downloads folder, even when it has a name in your language, and Show in folder opens it.
+- On Linux, Help no longer mentions the tray icon or the browser warning, and explains how to stop update checks.
+- On Linux the message shown when Start fresh fails no longer mentions Windows.
+- With animations turned off, the checking screen now shows its progress lines.
+- Last checked on the Protection page now stays up to date while the window is open.
+- When the last check did not finish, the Protection page no longer lists settings as protected.
+- The help text for risky virus scan exclusions, the old scripting tool, unknown app warnings and paused updates now says Secblitz fixes them for you and you can undo it.
+- When you fix several things but tick no browser add-on, the progress list no longer shows an add-on step, and the sheet says your add-ons stay on.
+- The restart badge now matches between the Protection list and the review sheet.
+- While searching, Select all and Undo selected under Already protected now act on the same rows.
+- Turning a web protection switch on or off no longer undoes a site you allowed a moment before.
+- Web protection keeps your settings when its settings file cannot be read for a moment, instead of switching everything off.
+- On Linux you can now allow a site before turning web protection on for the first time.
+- On Linux, if web protection cannot save its settings when you turn it on, it is turned off again instead of being left running.
+- Adding a site that is already covered by an allowed site now says it is already allowed.
+- Show more on the web protection page now opens only the list you pressed it on.
+- Problems changing web protection on Windows now get the right advice more often.
+- Block lists for a category you just turned on now download as soon as your connection is no longer metered.
+- A block list problem stops showing once it is gone.
+- Programs no longer wait several seconds when they ask web protection for a website name it cannot read.
+- If an app comes back but some of its saved data could not be put back, Secblitz keeps the saved copy and tries again the next time you open it.
+- While an app is being brought back, removing apps, checks and fixes wait until it has finished.
+- Restore all no longer stops partway when something else happens during the run.
+- An app you installed again yourself no longer stays on the Removed apps list.
+- Remove Secblitz no longer suggests the Microsoft Store for an app that the Store does not offer.
+- Free up space keeps your ticks when it measures again.
+- On Linux, a Free up space row can no longer stay on Measuring for ever.
+- Checking, fixing and undoing keep working after a brief problem saving the undo record, without restarting Secblitz.
+- Undo now puts back what it can when one setting was changed since, and later fixes are no longer blocked.
+- A setting that changed since Secblitz fixed it no longer stops the other fixes you picked.
+- Folder protection can be watched again after undo finds it already turned off.
+- Fixes wait until there is enough free disk space to record how to undo them.
+- Secblitz shows a result instead of spinning forever if something goes wrong while it works.
+- Every picked fix is listed in the results, even when an earlier step failed.
+- Your theme and language choices are no longer lost after a power cut.
+- History keeps every entry when two are saved at the same moment.
+- Personal settings can still be undone when their record could not be read for a moment.
+- On Linux, Secblitz no longer asks for your password again and again while it is busy with another task.
+- On Linux, a failed update step shows a plain sentence in your language instead of technical text.
+- On Linux, days, times and the support file name now follow your computer's time zone.
+- On Linux, Secblitz now starts in the language your computer is set to.
+- Debian 12 and 13 no longer show a false warning that security updates have ended while long term support still provides them.
+- Undoing the Fedora computer counting fix now puts back every software source, even after the fix ran more than once.
+- The kernel protection fixes now stop with a clear message when another settings file would undo them at the next start.
+- Automatic updates on Fedora now take the extra dnf5 settings files into account.
+- When Debian's software sources do not offer the processor update, Secblitz says where to turn it on instead of asking you to check that you are online.
+- Undoing encrypted website lookups now takes effect right away.
+- A repeat fix that cannot read the current settings no longer removes an earlier fix.
+- Settings and the support file now say Secblitz is installed when it was installed from the Linux package.
+- Updates start working again after an installer that failed or was cut off, instead of stopping for good.
+- On Windows, Secblitz now says no update has been published yet for your computer instead of reporting a failed check.
+- On Linux, an update that was found earlier stays on offer when a later check cannot reach the internet.
+- On Linux, an update now shows as installed, or as ready to try again, once its install has finished.
+- On Linux, the Report a problem, Suggest a feature, Privacy policy and download links open in your browser.
+- On Linux, the step that opens your desktop's Privacy settings works again.
+- On Linux, update check and update status work from a terminal, and the Windows-only service command is hidden.
+- On Linux, a problem at start is shown on screen in words that do not mention Windows.
+- On Windows, commands typed in a terminal now print their results there.
+- The tray icon no longer turns grey with "Not checked yet" after two hours while background checking is running.
+- Background checking keeps running after one check fails to save, instead of stopping until the next restart.
+- The tray icon no longer says your protection dropped right after you undo a fix or run a check in the app.
+- "Check now" in the tray icon menu now starts a check instead of only opening the window.
+- When two sites are blocked at almost the same time, you now hear about both instead of only the last one.
+
 ## [1.5.0] - 2026-10-26
 
 ### Added
