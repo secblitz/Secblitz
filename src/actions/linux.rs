@@ -1,11 +1,12 @@
-//! Opening the desktop's own Privacy settings for the person who asked. The program and its one argument are fixed
-//! per desktop, and nothing is started unless the program is there.
+//! Opening the desktop's own Privacy settings, or one of Secblitz's web pages, for the person who asked. The program
+//! and its one argument are fixed, and nothing is started unless the program is there.
 #![cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 use crate::linux::distro::Desktop;
 use std::path::Path;
 
 pub(super) const GNOME_SETTINGS: &str = "/usr/bin/gnome-control-center";
 pub(super) const CINNAMON_SETTINGS: &str = "/usr/bin/cinnamon-settings";
+pub(super) const XDG_OPEN: &str = "/usr/bin/xdg-open";
 const PANEL: &str = "privacy";
 
 pub(super) fn privacy_command(
@@ -22,32 +23,49 @@ pub(super) fn privacy_command(
 
 #[cfg(target_os = "linux")]
 pub(super) fn open_privacy() -> anyhow::Result<()> {
+    let desktop =
+        crate::linux::distro::desktop(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref());
+    let Some((program, panel)) = privacy_command(desktop, Path::exists) else {
+        anyhow::bail!(crate::linux::person::UNAVAILABLE);
+    };
+    start_in_session(program, panel)
+}
+
+/// Opens one of Secblitz's own web pages in the person's browser.
+#[cfg(target_os = "linux")]
+pub(super) fn open_web_page(url: &'static str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        url.starts_with("https://") && Path::new(XDG_OPEN).exists(),
+        crate::linux::person::UNAVAILABLE
+    );
+    start_in_session(XDG_OPEN, url)
+}
+
+#[cfg(target_os = "linux")]
+fn start_in_session(program: &'static str, arg: &'static str) -> anyhow::Result<()> {
     use std::process::{Command, Stdio};
 
-    /// What a program needs to open a window on the person's desktop, and nothing else.
-    const SESSION: [&str; 10] = [
+    /// What a program needs to open a window on the person's desktop and find the apps installed there.
+    const SESSION: [&str; 12] = [
         "DISPLAY",
         "WAYLAND_DISPLAY",
         "XAUTHORITY",
         "XDG_RUNTIME_DIR",
         "XDG_CURRENT_DESKTOP",
         "XDG_SESSION_TYPE",
+        "XDG_DATA_DIRS",
+        "XDG_CONFIG_DIRS",
         "DBUS_SESSION_BUS_ADDRESS",
         "HOME",
         "LANG",
         "LANGUAGE",
     ];
 
-    let desktop =
-        crate::linux::distro::desktop(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref());
-    let Some((program, panel)) = privacy_command(desktop, Path::exists) else {
-        anyhow::bail!(crate::linux::person::UNAVAILABLE);
-    };
     let mut command = Command::new(program);
     command
-        .arg(panel)
+        .arg(arg)
         .env_clear()
-        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin");
     for name in SESSION {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
@@ -66,6 +84,11 @@ pub(super) fn open_privacy() -> anyhow::Result<()> {
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn open_privacy() -> anyhow::Result<()> {
+    anyhow::bail!(crate::linux::person::UNAVAILABLE)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(super) fn open_web_page(_: &'static str) -> anyhow::Result<()> {
     anyhow::bail!(crate::linux::person::UNAVAILABLE)
 }
 
@@ -98,5 +121,6 @@ mod tests {
     #[test]
     fn programs_are_absolute_paths() {
         assert!(GNOME_SETTINGS.starts_with('/') && CINNAMON_SETTINGS.starts_with('/'));
+        assert!(XDG_OPEN.starts_with('/'));
     }
 }

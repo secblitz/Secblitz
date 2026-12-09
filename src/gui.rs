@@ -204,7 +204,11 @@ impl Ctx {
     /// Settings pages and web links can open: through the helper, or directly
     /// when this account has no normal rights to open them with.
     pub fn can_open_pages(&self) -> bool {
-        self.helper != Helper::Reopen
+        self.helper != Helper::Reopen || self.opens_pages_itself()
+    }
+    /// Off Windows the window already runs with the person's own rights.
+    fn opens_pages_itself(&self) -> bool {
+        cfg!(target_os = "linux") || self.helper == Helper::NotOnThisAccount
     }
 
     pub fn broker_task(
@@ -214,7 +218,7 @@ impl Ctx {
     ) -> Task<Message> {
         let Some(client) = self.broker.clone() else {
             return match request.page() {
-                Some(action) if self.helper == Helper::NotOnThisAccount => Task::perform(
+                Some(action) if self.opens_pages_itself() => Task::perform(
                     blocking(move || {
                         secblitz::actions::run(action)
                             .map(|_| crate::broker::Reply::Done)

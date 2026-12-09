@@ -135,6 +135,18 @@ fn target(action: Action) -> Option<Target> {
     })
 }
 
+/// Secblitz's own web pages, the only addresses a desktop other than Windows opens.
+#[cfg(any(not(windows), test))]
+fn web_page(action: Action) -> Option<&'static str> {
+    match action {
+        Action::OpenReportProblem => Some(REPORT_PROBLEM_URL),
+        Action::OpenSuggestFeature => Some(SUGGEST_FEATURE_URL),
+        Action::OpenPrivacyPolicy => Some(PRIVACY_POLICY_URL),
+        Action::OpenDownloadPage => Some(DOWNLOAD_PAGE_URL),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 fn settings_uri(action: Action) -> Option<&'static str> {
     match target(action) {
@@ -209,13 +221,21 @@ pub fn run(action: Action) -> Result<ActionResult> {
             detail: "The desktop's Privacy settings were asked to open. No fix is claimed.".into(),
         });
     }
+    #[cfg(not(windows))]
+    if let Some(url) = web_page(action) {
+        linux::open_web_page(url)?;
+        return Ok(ActionResult {
+            status: "opened".into(),
+            detail: "The web page was asked to open in the browser.".into(),
+        });
+    }
     if let Some(target) = target(action) {
         #[cfg(windows)]
         windows::open(target)?;
         #[cfg(not(windows))]
         {
             let _ = target;
-            anyhow::bail!("Settings actions require Windows");
+            anyhow::bail!(crate::linux::person::UNAVAILABLE);
         }
         #[cfg(windows)]
         return Ok(ActionResult {
@@ -417,12 +437,31 @@ mod tests {
             Action::OpenStorage,
             Action::OpenInstalledApps,
             Action::OpenTaskbar,
-            Action::OpenReportProblem,
-            Action::OpenSuggestFeature,
-            Action::OpenPrivacyPolicy,
             Action::OpenRecoveryKey,
         ] {
+            assert!(web_page(action).is_none());
             assert!(run(action).is_err());
+        }
+    }
+
+    #[test]
+    fn only_secblitz_web_pages_open_outside_windows() {
+        for (action, url) in [
+            (Action::OpenReportProblem, REPORT_PROBLEM_URL),
+            (Action::OpenSuggestFeature, SUGGEST_FEATURE_URL),
+            (Action::OpenPrivacyPolicy, PRIVACY_POLICY_URL),
+            (Action::OpenDownloadPage, DOWNLOAD_PAGE_URL),
+        ] {
+            assert_eq!(web_page(action), Some(url));
+            assert!(url.starts_with("https://"));
+        }
+        for action in [
+            Action::OpenRecoveryKey,
+            Action::OpenWindowsUpdate,
+            Action::OpenBitLocker,
+            Action::OpenDesktopPrivacy,
+        ] {
+            assert_eq!(web_page(action), None);
         }
     }
 }
