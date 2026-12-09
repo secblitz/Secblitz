@@ -6,13 +6,13 @@ use crate::gui::Message;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::svg::{self, Renderer as _};
-use iced::advanced::text::{self, Renderer as _, Text};
+use iced::advanced::text::{self, Paragraph as _, Renderer as _, Text};
 use iced::advanced::widget::{tree, Tree};
 use iced::advanced::{overlay, Clipboard, Renderer as _, Shell, Widget};
 use iced::keyboard::{self, key::Named, Key};
 use iced::{
-    alignment, mouse, window, Background, Border, Color, Element, Event, Length, Pixels, Point,
-    Radians, Rectangle, Renderer, Shadow, Size, Theme, Vector,
+    alignment, mouse, touch, window, Background, Border, Color, Element, Event, Length, Pixels,
+    Point, Radians, Rectangle, Renderer, Shadow, Size, Theme, Vector,
 };
 use std::time::Instant;
 
@@ -22,6 +22,7 @@ const BUTTON: f32 = 32.0;
 const SLIDE_PX: f32 = 6.0;
 const SLIDE_MS: f32 = anim::FAST.as_millis() as f32;
 const ICON: f32 = 16.0;
+const MIN_WIDTH: f32 = 168.0;
 
 pub struct MenuItem {
     pub icon: Icon,
@@ -43,15 +44,27 @@ struct Overflow {
     button: Element<'static, Message>,
 }
 
-fn menu_size(items: &[MenuItem]) -> Size {
-    let longest = items
-        .iter()
-        .map(|i| i.label.chars().count())
-        .max()
-        .unwrap_or(4) as f32;
-    let w =
-        (longest * 7.6 + theme::S3 * 2.0 + ICON + theme::S3 + theme::S2 * 2.0).clamp(168.0, 300.0);
-    Size::new(w, items.len() as f32 * theme::MENU_ROW + theme::S1 * 2.0)
+fn label_width(label: &str) -> f32 {
+    <<Renderer as text::Renderer>::Paragraph as text::Paragraph>::with_text(Text {
+        content: label,
+        bounds: Size::INFINITE,
+        size: Pixels(theme::BODY),
+        line_height: text::LineHeight::Absolute(Pixels(theme::LINE_BODY)),
+        font: theme::REGULAR,
+        align_x: text::Alignment::Left,
+        align_y: alignment::Vertical::Center,
+        shaping: text::Shaping::Advanced,
+        wrapping: text::Wrapping::None,
+    })
+    .min_width()
+}
+
+/// Wide enough for the longest label, as far as the window allows.
+fn menu_size(longest: f32, rows: usize, room: f32) -> Size {
+    let w = (longest.ceil() + theme::S3 * 3.0 + ICON + theme::S1 * 2.0)
+        .max(MIN_WIDTH)
+        .min(room.max(MIN_WIDTH));
+    Size::new(w, rows as f32 * theme::MENU_ROW + theme::S1 * 2.0)
 }
 
 fn row_rect(menu: Rectangle, i: usize) -> Rectangle {
@@ -146,6 +159,7 @@ impl Widget<Message, Theme, Renderer> for Overflow {
         let st = tree.state.downcast_mut::<State>();
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerPressed { .. })
                 if cursor.is_over(layout.bounds()) =>
             {
                 st.open = !st.open;
@@ -221,7 +235,12 @@ impl Menu<'_> {
 
 impl overlay::Overlay<Message, Theme, Renderer> for Menu<'_> {
     fn layout(&mut self, _: &Renderer, bounds: Size) -> layout::Node {
-        let size = menu_size(self.items);
+        let longest = self
+            .items
+            .iter()
+            .map(|i| label_width(&i.label))
+            .fold(0.0, f32::max);
+        let size = menu_size(longest, self.items.len(), bounds.width - theme::S1 * 2.0);
         let gap = theme::S1;
         let mut x = self.anchor.x + self.anchor.width - size.width;
         x = x.clamp(0.0, (bounds.width - size.width).max(0.0));
@@ -342,10 +361,15 @@ impl overlay::Overlay<Message, Theme, Renderer> for Menu<'_> {
                     shell.request_redraw();
                 }
             }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(touch::Event::FingerPressed { .. }) => {
+                let primary = !matches!(
+                    event,
+                    Event::Mouse(mouse::Event::ButtonPressed(b)) if *b != mouse::Button::Left
+                );
                 if cursor.is_over(menu) {
-                    if let Some(i) =
-                        (0..self.items.len()).find(|&i| cursor.is_over(row_rect(menu, i)))
+                    if let Some(i) = (0..self.items.len())
+                        .find(|&i| primary && cursor.is_over(row_rect(menu, i)))
                     {
                         shell.publish(self.items[i].message.clone());
                         self.state.open = false;
@@ -367,6 +391,13 @@ impl overlay::Overlay<Message, Theme, Renderer> for Menu<'_> {
             }) => {
                 self.state.open = false;
                 shell.capture_event();
+                shell.request_redraw();
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(Named::Tab),
+                ..
+            }) => {
+                self.state.open = false;
                 shell.request_redraw();
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
@@ -462,4 +493,22 @@ pub fn overflow_menu<'a>(
         items,
         button: button.into(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_menu_fits_its_longest_label_and_the_window() {
+        let gutter = theme::S3 * 3.0 + ICON + theme::S1 * 2.0;
+        assert_eq!(menu_size(20.0, 2, 1000.0).width, MIN_WIDTH);
+        assert_eq!(menu_size(250.0, 2, 1000.0).width, 250.0 + gutter);
+        assert_eq!(menu_size(500.0, 2, 300.0).width, 300.0);
+        assert_eq!(menu_size(500.0, 2, 50.0).width, MIN_WIDTH);
+        assert_eq!(
+            menu_size(10.0, 3, 1000.0).height,
+            3.0 * theme::MENU_ROW + theme::S1 * 2.0
+        );
+    }
 }
