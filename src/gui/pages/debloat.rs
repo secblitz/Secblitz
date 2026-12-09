@@ -350,10 +350,17 @@ pub fn on_enter(state: &mut State, ctx: &mut Ctx) -> Task<Message> {
     start_scan(state);
     Task::batch([
         scan_task(state),
-        suggested_task(ctx),
-        ads::load(&mut state.ads, ctx),
+        windows_settings_task(state, ctx),
         load_space_tab(state, ctx),
     ])
+}
+
+fn windows_settings_task(state: &mut State, ctx: &Ctx) -> Task<Message> {
+    if cfg!(windows) {
+        Task::batch([suggested_task(ctx), ads::load(&mut state.ads, ctx)])
+    } else {
+        Task::none()
+    }
 }
 
 fn start_scan(state: &mut State) {
@@ -1559,8 +1566,7 @@ pub fn preload(state: &mut State, ctx: &mut Ctx) -> Task<Message> {
     }
     Task::batch([
         scan_task(state),
-        suggested_task(ctx),
-        ads::load(&mut state.ads, ctx),
+        windows_settings_task(state, ctx),
         load_space_tab(state, ctx),
     ])
 }
