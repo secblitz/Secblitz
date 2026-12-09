@@ -26,6 +26,7 @@ const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 const APT_GET: &str = "/usr/bin/apt-get";
 const DNF: &str = "/usr/bin/dnf";
 const INSTALL_UNIT: &str = "--unit=secblitz-update";
+const INSTALL_UNIT_NAME: &str = "secblitz-update";
 
 pub const NOT_ROOT: &str = "Secblitz's background check only runs as part of the system.";
 pub const BY_SOFTWARE_APP: &str =
@@ -266,7 +267,50 @@ pub fn status(sys: &dyn Sys) -> Result<UpdateStatus> {
         });
     }
     require_root()?;
-    read_status(sys, &folder()?)
+    Ok(settle_install(
+        sys,
+        read_status(sys, &folder()?)?,
+        env!("CARGO_PKG_VERSION"),
+        now()?,
+    ))
+}
+
+/// How long a started install may take to show up as a running unit.
+const INSTALL_GRACE: u64 = 120;
+
+/// The install runs on its own, so its end is read here. The new version running means it worked; a unit that stopped
+/// without it means the update is still waiting and can be tried again.
+fn settle_install(sys: &dyn Sys, status: UpdateStatus, current: &str, time: u64) -> UpdateStatus {
+    let UpdateOutcome::WorkerStarted { version } = &status.result else {
+        return status;
+    };
+    let installed =
+        matches!((stable(version), stable(current)), (Ok(new), Ok(running)) if new <= running);
+    let result = if installed {
+        UpdateOutcome::Installed {
+            version: version.clone(),
+        }
+    } else if time < status.checked_at.saturating_add(INSTALL_GRACE) || install_running(sys) {
+        return status;
+    } else {
+        UpdateOutcome::Available {
+            version: version.clone(),
+        }
+    };
+    UpdateStatus {
+        checked_at: status.checked_at,
+        result,
+    }
+}
+
+fn install_running(sys: &dyn Sys) -> bool {
+    sys.run(SYSTEMCTL, &["is-active", INSTALL_UNIT_NAME])
+        .is_ok_and(|out| {
+            matches!(
+                out.stdout.trim(),
+                "active" | "activating" | "deactivating" | "reloading"
+            )
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -579,6 +623,56 @@ mod tests {
             UpdateOutcome::Available {
                 version: "9.0.0".into()
             }
+        );
+    }
+
+    #[test]
+    fn a_started_install_settles_into_installed_or_waiting_again() {
+        let started = UpdateStatus {
+            checked_at: NOW,
+            result: UpdateOutcome::WorkerStarted {
+                version: "9.0.0".into(),
+            },
+        };
+        let idle = FakeSys::default();
+        idle.reply(
+            SYSTEMCTL,
+            &["is-active", INSTALL_UNIT_NAME],
+            3,
+            "inactive\n",
+        );
+        let running = FakeSys::default();
+        running.reply(SYSTEMCTL, &["is-active", INSTALL_UNIT_NAME], 0, "active\n");
+        let later = NOW + INSTALL_GRACE + 1;
+        assert_eq!(
+            settle_install(&idle, started.clone(), "9.0.0", later).result,
+            UpdateOutcome::Installed {
+                version: "9.0.0".into()
+            }
+        );
+        assert_eq!(
+            settle_install(&idle, started.clone(), "1.0.0", NOW + 5).result,
+            started.result
+        );
+        assert_eq!(
+            settle_install(&running, started.clone(), "1.0.0", later).result,
+            started.result
+        );
+        let failed = settle_install(&idle, started.clone(), "1.0.0", later);
+        assert_eq!(failed.checked_at, NOW);
+        assert_eq!(
+            failed.result,
+            UpdateOutcome::Available {
+                version: "9.0.0".into()
+            }
+        );
+        let other = UpdateStatus {
+            checked_at: NOW,
+            result: UpdateOutcome::UpToDate,
+        };
+        assert_eq!(
+            settle_install(&FakeSys::default(), other, "1.0.0", later).result,
+            UpdateOutcome::UpToDate
         );
     }
 
