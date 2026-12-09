@@ -688,11 +688,13 @@ impl Widget<Message, Theme, Renderer> for Segmented<'_> {
                 }
             }
         }
-        let before: Vec<f32> = st.hover.iter().map(Track::goal).collect();
+        let mut moved = false;
         for (i, h) in st.hover.iter_mut().enumerate() {
-            h.target(if hit == Some(i) { 1.0 } else { 0.0 });
+            let goal = if hit == Some(i) { 1.0 } else { 0.0 };
+            moved |= h.goal() != goal;
+            h.target(goal);
         }
-        if st.hover.iter().map(Track::goal).ne(before) {
+        if moved {
             shell.request_redraw();
         }
         match event {
