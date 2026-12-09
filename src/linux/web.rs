@@ -13,7 +13,8 @@ use crate::filter::config::{
 };
 use crate::filter::control::{
     self, allowed_config, allowed_once_config, disallowed_config, paused_config,
-    paused_until_restart_config, resumed_config, Desired, ServiceState, ALLOWED_FULL, NOT_A_SITE,
+    paused_until_restart_config, resumed_config, switched_config, Desired, ServiceState,
+    ALLOWED_FULL, NOT_A_SITE,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -457,7 +458,11 @@ fn save_config(sys: &dyn Sys, new: &Config) -> Result<()> {
 /// Saves the switches and starts or stops the filter to match. Turning off takes the lookup setting away first, so
 /// lookups never point at a stopped filter.
 pub fn apply(sys: &dyn Sys, new: Config, now: impl Fn() -> u64) -> Result<()> {
-    let new = new.sanitized();
+    let new = match read_config(sys) {
+        Ok(saved) => switched_config(saved, new),
+        Err(_) => new,
+    }
+    .sanitized();
     if new.needs_service() {
         if !resolver_in_use(sys) {
             return Err(plain(NOT_AVAILABLE));

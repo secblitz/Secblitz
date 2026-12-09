@@ -384,6 +384,28 @@ fn turning_web_protection_on_starts_the_filter_saves_the_switches_and_sends_look
 }
 
 #[test]
+fn switches_from_an_older_reading_keep_the_sites_allowed_since() {
+    let sys = computer();
+    put(&sys, data("status.json"), &listening(NOW));
+    put(
+        &sys,
+        config_path(),
+        &Config {
+            allow: vec!["example.com".into()],
+            ..on()
+        },
+    );
+    let older = Config {
+        tracking: true,
+        ..on()
+    };
+    apply(&sys, older, || NOW).unwrap();
+    let now_saved = saved(&sys);
+    assert!(now_saved.tracking);
+    assert_eq!(now_saved.allow, ["example.com"]);
+}
+
+#[test]
 fn the_config_file_sits_in_the_filters_own_folder() {
     assert_eq!(config_path(), PathBuf::from(CONFIG));
     assert_eq!(

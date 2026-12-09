@@ -137,6 +137,16 @@ pub fn resumed_config(mut config: Config) -> Config {
     config
 }
 
+/// The switches and pause of `chosen` over the allowed sites that are saved now, so switches chosen from an older reading
+/// never take back a site allowed since.
+pub fn switched_config(saved: Config, chosen: Config) -> Config {
+    Config {
+        allow: saved.allow,
+        allow_once: saved.allow_once,
+        ..chosen
+    }
+}
+
 pub fn allowed_config(mut config: Config, site: &str) -> anyhow::Result<Config> {
     let Some(name) = normalized_site(site) else {
         anyhow::bail!(NOT_A_SITE);
@@ -239,7 +249,12 @@ mod glue {
         if new.needs_service() && scm::state()? == ServiceState::NotInstalled {
             scm::install()?;
         }
-        config::save_config(&config::config_path()?, &new)?;
+        let path = config::config_path()?;
+        let new = match config::read_config(&path) {
+            Ok(saved) => switched_config(saved, new),
+            Err(_) => new,
+        };
+        config::save_config(&path, &new)?;
         if new.needs_service() {
             scm::set_enabled(true)?;
             // If it never starts listening (port taken), reconcile leaves
@@ -368,6 +383,28 @@ mod tests {
             ads: true,
             ..Config::default()
         }
+    }
+
+    #[test]
+    fn switches_keep_the_sites_allowed_since_they_were_read() {
+        let saved = Config {
+            ads: true,
+            allow: vec!["example.com".into()],
+            allow_once: vec![AllowOnce {
+                site: "shop.example".into(),
+                until: 500,
+            }],
+            ..Config::default()
+        };
+        let chosen = Config {
+            tracking: true,
+            paused_until: Some(9),
+            ..Config::default()
+        };
+        let got = switched_config(saved.clone(), chosen);
+        assert!(got.tracking && !got.ads);
+        assert_eq!(got.paused_until, Some(9));
+        assert_eq!((got.allow, got.allow_once), (saved.allow, saved.allow_once));
     }
 
     #[test]
