@@ -140,6 +140,8 @@ pub fn block_notice(bytes: &[u8]) -> Option<Notice> {
 pub struct Notices {
     started: bool,
     seen: u64,
+    /// Sites already seen in the second `seen`, since block times are whole seconds.
+    seen_sites: Vec<String>,
     shown: Option<u64>,
 }
 
@@ -162,14 +164,18 @@ impl Notices {
         let notice = notice.filter(|n| n.at <= now.saturating_add(NOTICE_FUTURE));
         if !self.started {
             self.started = true;
-            self.seen = notice.as_ref().map_or(0, |n| n.at);
+            if let Some(n) = &notice {
+                self.see(n);
+            }
             return None;
         }
         let notice = notice?;
-        if notice.at <= self.seen {
+        if notice.at < self.seen
+            || (notice.at == self.seen && self.seen_sites.contains(&notice.site))
+        {
             return None;
         }
-        self.seen = notice.at;
+        self.see(&notice);
         if !allowed {
             return None;
         }
@@ -177,6 +183,19 @@ impl Notices {
             notice,
             spaced: self.spaced(now),
         })
+    }
+
+    fn see(&mut self, notice: &Notice) {
+        if notice.at > self.seen {
+            self.seen = notice.at;
+            self.seen_sites.clear();
+        }
+        if !self.seen_sites.contains(&notice.site) {
+            if self.seen_sites.len() >= 64 {
+                self.seen_sites.remove(0);
+            }
+            self.seen_sites.push(notice.site.clone());
+        }
     }
 
     pub fn spaced(&self, now: u64) -> bool {
@@ -488,6 +507,22 @@ mod tests {
             None,
             "older times never show"
         );
+    }
+
+    #[test]
+    fn two_sites_blocked_in_the_same_second_are_both_noticed() {
+        let mut d = Notices::default();
+        assert_eq!(d.observe_fresh(None, 1000, true), None);
+        let first = notice(Kind::Scam, "shop.example", 1100);
+        let second = notice(Kind::Dangerous, "evil.example", 1100);
+        assert!(d.observe_fresh(Some(first.clone()), 1100, true).is_some());
+        assert!(d.observe_fresh(Some(second.clone()), 1100, true).is_some());
+        assert_eq!(d.observe_fresh(Some(second), 1101, true), None);
+        assert_eq!(d.observe_fresh(Some(first), 1101, true), None);
+        let started = &mut Notices::default();
+        let old = notice(Kind::Scam, "shop.example", 900);
+        assert_eq!(started.observe_fresh(Some(old.clone()), 1000, true), None);
+        assert_eq!(started.observe_fresh(Some(old), 1000, true), None);
     }
 
     #[test]
