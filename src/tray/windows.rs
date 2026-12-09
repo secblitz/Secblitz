@@ -378,7 +378,7 @@ fn start_panel(lang: Lang, notice: &Notice, window: usize) -> bool {
 
 /// Gives the browser a few seconds to show the blocked site, then either starts the warning
 /// panel over it or hands the block back to the tray for the balloon. A newer block ends the
-/// search for an older one.
+/// search for an older one, whose block then waits for a balloon too.
 fn look_for_browser(hwnd: HWND, lang: Lang, notice: Notice) {
     let hwnd = hwnd as usize;
     let Ok(mut searching) = SEARCHING.lock() else {
@@ -393,41 +393,60 @@ fn look_for_browser(hwnd: HWND, lang: Lang, notice: Notice) {
     let mine = NEWEST.fetch_add(1, Ordering::AcqRel) + 1;
     *searching = Some((mine, notice.site.clone()));
     drop(searching);
-    let _ = std::thread::Builder::new()
+    let kept = notice.clone();
+    let started = std::thread::Builder::new()
         .name("browser-match".into())
         .spawn(move || {
-            search_browser(hwnd, lang, notice, mine);
-            if let Ok(mut searching) = SEARCHING.lock() {
-                if searching.as_ref().is_some_and(|(id, _)| *id == mine) {
-                    *searching = None;
-                }
+            if let Some(notice) = search_browser(lang, notice, mine) {
+                wait_for_balloon(notice);
             }
+            search_ended(hwnd, mine);
         });
+    if started.is_err() {
+        wait_for_balloon(kept);
+        search_ended(hwnd, mine);
+    }
 }
 
-fn search_browser(hwnd: usize, lang: Lang, notice: Notice, mine: u64) {
+fn wait_for_balloon(notice: Notice) {
+    if let Ok(mut later) = LATER.lock() {
+        later.push(notice);
+    }
+}
+
+/// The tray shows waiting blocks only once no search runs, so the newest block gets the balloon
+/// unless it got the warning over the browser.
+fn search_ended(hwnd: usize, mine: u64) {
+    if let Ok(mut searching) = SEARCHING.lock() {
+        if searching.as_ref().is_some_and(|(id, _)| *id == mine) {
+            *searching = None;
+        }
+    }
+    if LATER.lock().is_ok_and(|later| !later.is_empty()) {
+        // SAFETY: posting to the tray window; a window that is gone just fails.
+        unsafe { PostMessageW(hwnd as HWND, BALLOON_LATER, 0, 0) };
+    }
+}
+
+/// The block, when it still needs a balloon.
+fn search_browser(lang: Lang, notice: Notice, mine: u64) -> Option<Notice> {
     let until = Instant::now() + MATCH_FOR;
     let mut address_read = None;
     loop {
         if NEWEST.load(Ordering::Acquire) != mine {
-            return;
+            return Some(notice);
         }
         let window = browser::foreground();
         if window != 0 && tab_shows(window, &notice.site, &mut address_read) {
             if NEWEST.load(Ordering::Acquire) == mine && start_panel(lang, &notice, window) {
-                return;
+                return None;
             }
-            break;
+            return Some(notice);
         }
         if Instant::now() >= until {
-            break;
+            return Some(notice);
         }
         std::thread::sleep(MATCH_EVERY);
-    }
-    if let Ok(mut later) = LATER.lock() {
-        later.push(notice);
-        // SAFETY: posting to the tray window; a window that is gone just fails.
-        unsafe { PostMessageW(hwnd as HWND, BALLOON_LATER, 0, 0) };
     }
 }
 
@@ -587,8 +606,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             0
         }
         BALLOON_LATER => {
+            if SEARCHING.lock().is_ok_and(|s| s.is_some()) {
+                return 0;
+            }
             let waiting = LATER.lock().map(|mut l| std::mem::take(&mut *l));
-            for notice in waiting.unwrap_or_default() {
+            for notice in waiting.unwrap_or_default().into_iter().rev() {
                 with_tray(|t| {
                     let now = status::now();
                     if t.notices.spaced(now) {
