@@ -18,8 +18,6 @@ pub struct UpdateInfo {
 #[derive(Debug, Clone, Default)]
 pub struct Found {
     pub updates: Vec<UpdateInfo>,
-    #[allow(dead_code)] // raw evidence, never shown on screen
-    pub technical: String,
 }
 
 impl Found {
@@ -32,32 +30,17 @@ impl Found {
 }
 
 pub fn summarize_catalog(catalog: &patch::Catalog) -> Found {
-    let mut technical = format!("Source: {}\n", catalog.source);
     let updates = catalog
         .updates
         .iter()
-        .map(|u| {
-            let kb = u.kb_articles.first().cloned().unwrap_or_default();
-            technical.push_str(&format!(
-                "{} (KB {}) severity {} bundled {}\n",
-                u.title,
-                kb,
-                if u.severity.is_empty() {
-                    "n/a"
-                } else {
-                    &u.severity
-                },
-                u.bundled.len()
-            ));
-            UpdateInfo {
-                identity: u.identity.clone(),
-                title: u.title.clone(),
-                size_bytes: u.max_download_bytes,
-                license: u.eula.clone(),
-            }
+        .map(|u| UpdateInfo {
+            identity: u.identity.clone(),
+            title: u.title.clone(),
+            size_bytes: u.max_download_bytes,
+            license: u.eula.clone(),
         })
         .collect();
-    Found { updates, technical }
+    Found { updates }
 }
 
 pub use secblitz::space::size_phrase;
@@ -445,6 +428,5 @@ mod tests {
         assert_eq!(found.updates.len(), 2);
         assert_eq!(found.identities().len(), 2);
         assert_eq!(found.total_bytes(), 20 * 1024 * 1024);
-        assert!(found.technical.contains("Microsoft Update"));
     }
 }
