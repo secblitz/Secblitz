@@ -25,6 +25,11 @@ fn path() -> Option<PathBuf> {
     Some(PathBuf::from(base).join("Secblitz").join(FILE))
 }
 
+/// Only a second start on Windows leaves a request behind.
+pub fn can_arrive() -> bool {
+    cfg!(windows) && path().is_some()
+}
+
 #[cfg(windows)]
 pub fn write(page: &str, now: u64) {
     let Some(path) = path() else {

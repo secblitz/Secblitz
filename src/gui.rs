@@ -1634,6 +1634,9 @@ fn start_fresh_on_linux() -> anyhow::Result<()> {
 /// Pages asked for by a second start, read on their own thread so the window
 /// only wakes when there is one.
 fn open_requests() -> Subscription<Message> {
+    if !app::open_request::can_arrive() {
+        return Subscription::none();
+    }
     Subscription::run(|| {
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
