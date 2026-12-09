@@ -5,8 +5,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Empty for a version with nothing worth announcing: then nothing is shown.
 pub const NOTES: &[&str] = &[
-    "Secblitz now runs on Linux too: Ubuntu, Linux Mint, Fedora and Debian.",
-    "Updates and block lists now download over newer, safer connections.",
+    "Undo now puts back what it can, even when one setting was changed since, and later fixes keep working.",
+    "Web protection keeps your choices more reliably and no longer makes programs wait.",
+    "Many fixes for Linux: your language and time zone, the support file, updates and help.",
 ];
 
 pub fn due(seen: Option<&str>, used_before: bool) -> bool {
