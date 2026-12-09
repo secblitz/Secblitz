@@ -6,6 +6,7 @@ use secblitz::debloat::Batch;
 use secblitz::engine::ChangeSummary;
 use secblitz::filter::config::{BlockHistory, Config, Status};
 use secblitz::filter::matcher::Kind as SiteKind;
+use secblitz::os::Os;
 use secblitz::updater::UpdateStatus;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -26,6 +27,8 @@ pub enum Changes {
     Unreadable,
     Damaged,
     Read(ChangeSummary),
+    #[cfg(not(windows))]
+    NotCollected,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +57,8 @@ pub struct WebFacts {
 pub struct Facts {
     pub at: u64,
     pub version: String,
-    pub windows: String,
+    pub os: Os,
+    pub system: String,
     pub language: String,
     pub theme: String,
     pub installed: bool,
@@ -130,15 +134,28 @@ fn about(f: &Facts) -> String {
         f.version,
         if f.installed { "installed" } else { "portable" }
     );
-    let _ = writeln!(s, "Windows: {}", f.windows);
+    let windows = f.os == Os::Windows;
+    let _ = writeln!(
+        s,
+        "{}: {}",
+        if windows { "Windows" } else { "System" },
+        f.system
+    );
     let _ = writeln!(s, "Language: {}", f.language);
     let _ = writeln!(s, "Theme: {}", f.theme);
     let _ = writeln!(
         s,
-        "Background checks: {}",
+        "{}: {}",
+        if f.os == Os::Linux {
+            "Automatic update checks"
+        } else {
+            "Background checks"
+        },
         f.background.map_or("unknown", on_off)
     );
-    let _ = writeln!(s, "System tray icon: {}", on_off(f.tray));
+    if windows {
+        let _ = writeln!(s, "System tray icon: {}", on_off(f.tray));
+    }
     s
 }
 
@@ -208,6 +225,10 @@ fn changes_text(f: &Facts) -> String {
     match &f.changes {
         Changes::Unreadable => {
             let _ = writeln!(s, "The record of changes could not be read.");
+        }
+        #[cfg(not(windows))]
+        Changes::NotCollected => {
+            let _ = writeln!(s, "Not collected on this system.");
         }
         Changes::Damaged => {
             let _ = writeln!(s, "History damaged: yes");
@@ -337,7 +358,9 @@ fn web_text(f: &Facts) -> String {
             let _ = writeln!(s, "No status from the Web protection service.");
         }
     }
-    let _ = writeln!(s, "Block lists:");
+    if !web.lists.is_empty() {
+        let _ = writeln!(s, "Block lists:");
+    }
     for (id, updated) in &web.lists {
         let _ = writeln!(
             s,
@@ -515,7 +538,37 @@ pub fn show_in_folder() -> bool {
     explorer.creation_flags(0x08000000).spawn().is_ok()
 }
 
-#[cfg(not(windows))]
+/// Opens Downloads in the desktop's file manager.
+#[cfg(target_os = "linux")]
+pub fn show_in_folder() -> bool {
+    use std::process::{Command, Stdio};
+    let Some(dir) = system::downloads() else {
+        return false;
+    };
+    let Ok(mut child) = Command::new("/usr/bin/xdg-open")
+        .arg(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    // Without a desktop file manager xdg-open runs one itself and stays until it closes.
+    for _ in 0..20 {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(_) => return false,
+        }
+    }
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    true
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn show_in_folder() -> bool {
     false
 }
@@ -589,11 +642,10 @@ pub mod folder {
 }
 
 pub fn redactor() -> Redactor {
-    let redactor = Redactor::new(
-        &std::env::var("USERNAME").unwrap_or_default(),
-        &std::env::var("COMPUTERNAME").unwrap_or_default(),
-    )
-    .and_user(&system::session_user().unwrap_or_default());
+    let redactor = Redactor::new(&system::user_name(), &system::computer_name());
+    let redactor = system::other_names()
+        .iter()
+        .fold(redactor, |r, name| r.and_user(name));
     system::profile_folders()
         .iter()
         .fold(redactor, |r, folder| r.and_profile(folder))
@@ -712,20 +764,138 @@ mod system {
         name
     }
 
-    #[cfg(not(windows))]
-    pub fn session_user() -> Option<String> {
-        None
+    #[cfg(windows)]
+    pub fn user_name() -> String {
+        std::env::var("USERNAME").unwrap_or_default()
     }
 
+    #[cfg(windows)]
+    pub fn computer_name() -> String {
+        std::env::var("COMPUTERNAME").unwrap_or_default()
+    }
+
+    #[cfg(windows)]
+    pub fn other_names() -> Vec<String> {
+        session_user().into_iter().collect()
+    }
+
+    #[cfg(not(windows))]
+    pub fn user_name() -> String {
+        ["USER", "LOGNAME"]
+            .iter()
+            .find_map(|v| std::env::var(v).ok().filter(|n| !n.is_empty()))
+            .unwrap_or_default()
+    }
+
+    #[cfg(not(windows))]
+    pub fn computer_name() -> String {
+        let name = ["/proc/sys/kernel/hostname", "/etc/hostname"]
+            .iter()
+            .find_map(|p| {
+                std::fs::read_to_string(p)
+                    .ok()
+                    .map(|n| n.trim().to_owned())
+                    .filter(|n| !n.is_empty())
+            })
+            .or_else(|| std::env::var("HOSTNAME").ok())
+            .unwrap_or_default();
+        if personal_host(&name) {
+            name
+        } else {
+            String::new()
+        }
+    }
+
+    /// The login and full names of this account and of the person who started it through sudo or pkexec,
+    /// and the home folder's name, which can differ from the login name.
+    #[cfg(not(windows))]
+    pub fn other_names() -> Vec<String> {
+        let mut names: Vec<String> = ["LOGNAME", "USERNAME", "SUDO_USER"]
+            .iter()
+            .filter_map(|v| std::env::var(v).ok())
+            .collect();
+        if let Some(home) = std::env::var_os("HOME") {
+            names.extend(
+                Path::new(&home)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_owned),
+            );
+        }
+        #[cfg(unix)]
+        {
+            // SAFETY: getuid cannot fail and has no side effects.
+            let uid = unsafe { libc::getuid() };
+            names.extend(account_names(uid));
+            let starter = std::env::var("PKEXEC_UID")
+                .ok()
+                .or_else(|| std::env::var("SUDO_UID").ok());
+            if let Some(uid) = starter.and_then(|u| u.parse().ok()) {
+                names.extend(account_names(uid));
+            }
+        }
+        names
+    }
+
+    /// The account's login name and the full name kept with it in the system's list of accounts.
+    #[cfg(unix)]
+    fn account_names(uid: libc::uid_t) -> Vec<String> {
+        use std::ffi::CStr;
+        let mut buf = vec![0 as libc::c_char; 16 * 1024];
+        // SAFETY: all zeroes is a valid passwd for getpwuid_r to fill in.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found = std::ptr::null_mut();
+        // SAFETY: `entry`, `buf` and `found` are valid for writing and `buf.len()` is the buffer's size.
+        let rc =
+            unsafe { libc::getpwuid_r(uid, &mut entry, buf.as_mut_ptr(), buf.len(), &mut found) };
+        if rc != 0 || found.is_null() {
+            return Vec::new();
+        }
+        let text = |p: *const libc::c_char| {
+            // SAFETY: after success each field is null or a NUL-terminated string inside `buf`.
+            (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+        };
+        let mut names: Vec<String> = text(entry.pw_name).into_iter().collect();
+        if let Some(gecos) = text(entry.pw_gecos) {
+            names.extend(gecos.split(',').next().map(str::to_owned));
+        }
+        names
+    }
+
+    /// Every home folder's name, as on Windows every profile folder's.
     #[cfg(not(windows))]
     pub fn profile_folders() -> Vec<String> {
-        Vec::new()
+        ["/home", "/var/home"]
+            .iter()
+            .filter_map(|dir| std::fs::read_dir(dir).ok())
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect()
     }
 
+    /// The desktop's Downloads folder, which may have a name in the person's language.
+    /// Plain `~/Downloads` is made when there is none.
     #[cfg(not(windows))]
     pub fn downloads() -> Option<PathBuf> {
-        let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-        Some(PathBuf::from(home).join("Downloads")).filter(|p| p.is_dir())
+        let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|c| c.is_absolute())
+            .unwrap_or_else(|| home.join(".config"));
+        let chosen = std::fs::read_to_string(config.join("user-dirs.dirs"))
+            .ok()
+            .and_then(|text| xdg_downloads(&text, &home))
+            .filter(|p| p.is_dir());
+        if chosen.is_some() {
+            return chosen;
+        }
+        let plain = home.join("Downloads");
+        if !plain.is_dir() {
+            std::fs::create_dir(&plain).ok()?;
+        }
+        Some(plain)
     }
 
     pub fn collect(inputs: Inputs, at: u64) -> Facts {
@@ -739,11 +909,15 @@ mod system {
             checks,
             problems,
         } = inputs;
+        #[cfg(target_os = "linux")]
+        let installed = installed
+            || std::env::current_exe().is_ok_and(|exe| exe == Path::new("/usr/bin/secblitz"));
         let (changes, apps, web, services) = sources();
         Facts {
             at,
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            windows: windows_text(),
+            os: Os::CURRENT,
+            system: system_text(),
             language,
             theme,
             installed,
@@ -830,13 +1004,50 @@ mod system {
         (changes, apps, web, services)
     }
 
-    #[cfg(not(windows))]
+    /// The system's half of the record of changes is kept where only the helper can read it.
+    #[cfg(target_os = "linux")]
     fn sources() -> Sources {
-        (Changes::Unreadable, None, None, Vec::new())
+        use crate::linux_bus::client::{self, DbusTransport};
+        let apps = crate::linux_bus::cleanup::removed(&mut DbusTransport::system())
+            .ok()
+            .map(|removed| {
+                removed
+                    .into_iter()
+                    .map(|r| AppFact {
+                        family: r.package,
+                        state: AppState::Removed { copy_kept: false },
+                    })
+                    .collect()
+            });
+        let state = client::web_state().ok();
+        let monitor = secblitz::updater::linux::monitor_timer_on(&secblitz::linux::cmd::RealSys)
+            .map_or("unknown", |on| if on { "enabled" } else { "disabled" });
+        let mut services = vec![(
+            secblitz::updater::linux::TIMER.to_owned(),
+            monitor.to_owned(),
+        )];
+        services.extend(state.as_ref().map(|s| {
+            (
+                secblitz::linux::web::UNIT.to_owned(),
+                format!("{:?}", s.service),
+            )
+        }));
+        let web = state.map(|s| WebFacts {
+            config: s.config,
+            status: s.status,
+            lists: Vec::new(),
+            stats: s.stats,
+        });
+        (Changes::NotCollected, apps, web, services)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    fn sources() -> Sources {
+        (Changes::NotCollected, None, None, Vec::new())
     }
 
     #[cfg(windows)]
-    fn windows_text() -> String {
+    fn system_text() -> String {
         use windows_sys::Win32::System::Registry::{
             RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
         };
@@ -877,12 +1088,72 @@ mod system {
     }
 
     #[cfg(not(windows))]
-    fn windows_text() -> String {
-        windows_line(None, None, None, Some(std::env::consts::ARCH), false)
+    fn system_text() -> String {
+        let os_release = ["/etc/os-release", "/usr/lib/os-release"]
+            .iter()
+            .find_map(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
+        system_line(&os_release, std::env::consts::ARCH)
     }
 }
 
+/// The Downloads folder named in `user-dirs.dirs`. A folder set to home itself means the desktop has none.
+#[cfg(not(windows))]
+fn xdg_downloads(user_dirs: &str, home: &Path) -> Option<PathBuf> {
+    let value = user_dirs.lines().rev().find_map(|line| {
+        line.trim()
+            .strip_prefix("XDG_DOWNLOAD_DIR=")
+            .map(|v| v.trim().trim_matches('"'))
+    })?;
+    let path = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
+    };
+    (path.is_absolute() && path != home && !value.contains("..")).then_some(path)
+}
+
+/// The system's own name for itself and the processor, from the text of `os-release`.
+#[cfg(not(windows))]
+fn system_line(os_release: &str, processor: &str) -> String {
+    let field = |key: &str| {
+        os_release.lines().rev().find_map(|line| {
+            let value = line.trim().strip_prefix(key)?.strip_prefix('=')?.trim();
+            let value = value.trim_matches(['"', '\'']).trim();
+            (!value.is_empty()).then(|| value.to_owned())
+        })
+    };
+    let name = field("PRETTY_NAME")
+        .or_else(|| {
+            let name = field("NAME")?;
+            Some(match field("VERSION_ID") {
+                Some(version) => format!("{name} {version}"),
+                None => name,
+            })
+        })
+        .unwrap_or_else(|| format!("{} (unknown version)", Os::CURRENT.name()));
+    format!("{name}, processor {processor}")
+}
+
+/// A name a Linux system gives itself when nobody chose one, such as Fedora's "fedora", is no one's
+/// and would otherwise hide the system's own name in the file.
+#[cfg(not(windows))]
+fn personal_host(name: &str) -> bool {
+    const DEFAULTS: [&str; 9] = [
+        "localhost",
+        "localhost.localdomain",
+        "localhost-live",
+        "fedora",
+        "ubuntu",
+        "debian",
+        "linuxmint",
+        "pop-os",
+        "raspberrypi",
+    ];
+    !DEFAULTS.contains(&name.trim().to_ascii_lowercase().as_str())
+}
+
 /// Windows 11 still reports itself as "Windows 10" in its product name, so the build number decides.
+#[cfg(any(windows, test))]
 fn windows_line(
     edition: Option<&str>,
     version: Option<&str>,
