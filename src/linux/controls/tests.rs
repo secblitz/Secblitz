@@ -1097,6 +1097,34 @@ fn dnf_automatic_keeps_what_the_administrator_had_in_its_file() {
 }
 
 #[test]
+fn dnf_automatic_reads_the_extra_files_and_leaves_one_that_says_no_alone() {
+    let sim = fedora_automatic();
+    sim.unit("dnf5-automatic.timer", "enabled", true);
+    sim.file(
+        "/usr/share/dnf5/dnf5-plugins/automatic.conf.d/10-vendor.conf",
+        "[commands]\napply_updates = yes\n",
+    );
+    let mut b = backend(&sim);
+    assert_eq!(
+        value(&mut b, "linux.auto_updates"),
+        json!({"items": {"unattended": 1}})
+    );
+    sim.file(
+        "/etc/dnf/automatic.conf.d/50-local.conf",
+        "[commands]\napply_updates = no\n",
+    );
+    assert_eq!(
+        value(&mut b, "linux.auto_updates"),
+        json!({"items": {"unattended": 0}})
+    );
+    let e = b
+        .write("linux.auto_updates", &json!({"items": {"unattended": 1}}))
+        .unwrap_err();
+    assert_eq!(e.to_string(), super::hardening::OVERRIDDEN);
+    assert!(!sim.has("/etc/dnf/automatic.conf"));
+}
+
+#[test]
 fn gdm_on_fedora_is_found_in_its_own_folder() {
     let sim = fedora();
     set_file(&sim, "/etc/gdm/custom.conf", |t| {
