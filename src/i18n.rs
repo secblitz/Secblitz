@@ -258,8 +258,6 @@ mod tests {
         }
     }
 
-    const GUI_FIRST_KEY: &str = "1 important update is ready to install.";
-
     fn placeholders(s: &str) -> Vec<&str> {
         let mut found: Vec<&str> = s
             .match_indices('{')
@@ -271,11 +269,7 @@ mod tests {
 
     #[test]
     fn every_gui_key_has_all_five_translations() {
-        let gui: Vec<_> = maintenance_rows()
-            .skip_while(|row| row[0] != GUI_FIRST_KEY)
-            .collect();
-        assert!(gui.len() > 400, "GUI catalog unexpectedly small");
-        for row in gui {
+        for row in maintenance_rows() {
             for lang in [Lang::Es, Lang::Fr, Lang::De, Lang::Pt, Lang::It] {
                 let text = row[lang as usize];
                 assert!(!text.trim().is_empty(), "{:?} empty for {:?}", lang, row[0]);
@@ -334,12 +328,12 @@ mod tests {
 
     #[test]
     fn literal_gui_keys_are_in_the_catalog() {
-        let sources = rust_sources(&["gui", "tray"]);
-        const UNTRANSLATED: &[&str] = &["Secblitz"];
+        let sources = rust_sources(&["gui.rs", "gui", "tray"]);
+        const UNTRANSLATED: &[&str] = &["Secblitz", "example.com"];
         let known: std::collections::HashSet<_> = all_keys().collect();
         let mut missing = Vec::new();
         for (file, text) in &sources {
-            let code = text.split("#[cfg(test)]").next().unwrap_or(text);
+            let code = without_test_modules(text);
             let mut rest = code;
             while let Some(i) = rest.find(".t(\"") {
                 rest = &rest[i + 4..];
@@ -354,6 +348,68 @@ mod tests {
                 }
             }
         }
+        assert!(missing.is_empty(), "untranslated GUI keys: {missing:#?}");
+    }
+
+    /// The source up to its first test module; a `#[cfg(test)]` on a single item does not end it.
+    fn without_test_modules(text: &str) -> &str {
+        text.match_indices("#[cfg(test)]\nmod ")
+            .find(|(at, _)| {
+                text[*at..]
+                    .lines()
+                    .nth(1)
+                    .is_some_and(|line| line.ends_with('{'))
+            })
+            .map_or(text, |(at, _)| &text[..at])
+    }
+
+    /// Keys kept in a constant or handed out by a `*_key` function never pass `.t("` in the
+    /// source, so the test above cannot see them.
+    #[test]
+    fn keys_held_in_constants_and_key_functions_are_in_the_catalog() {
+        let known: std::collections::HashSet<_> = all_keys().collect();
+        let prose = |text: &str| {
+            text.contains(' ')
+                && text.starts_with(|c: char| c.is_ascii_uppercase())
+                && text
+                    .split(|c: char| !c.is_ascii_alphabetic())
+                    .any(|word| word.len() >= 3)
+        };
+        let mut missing = Vec::new();
+        let mut checked = 0;
+        for (file, text) in rust_sources(&["gui.rs", "gui", "tray"]) {
+            let code = without_test_modules(&text);
+            let mut keys = Vec::new();
+            for (at, _) in code.match_indices("const ") {
+                let head = &code[at..];
+                let line_end = head.find(";\n").unwrap_or(head.len());
+                let declaration = &head[..line_end];
+                if declaration.contains(": &str =") || declaration.contains(": &'static str =") {
+                    keys.extend(literals(declaration).into_iter().take(1));
+                }
+            }
+            for (at, _) in code.match_indices("_key(") {
+                let head = &code[at..];
+                if !code[..at].ends_with(|c: char| c.is_ascii_lowercase())
+                    || !code[..at].rsplit('\n').next().unwrap_or("").contains("fn ")
+                {
+                    continue;
+                }
+                let end = head.find("\n}\n").unwrap_or(head.len());
+                keys.extend(literals(&head[..end]));
+            }
+            for key in keys {
+                let key = key.replace("\\\"", "\"");
+                if !prose(&key) {
+                    continue;
+                }
+                checked += 1;
+                if !known.contains(key.as_str()) {
+                    missing.push(format!("{file}: {key}"));
+                }
+            }
+        }
+        assert!(checked > 50, "found only {checked} keys");
         assert!(missing.is_empty(), "untranslated GUI keys: {missing:#?}");
     }
 
