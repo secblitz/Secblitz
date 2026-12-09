@@ -63,6 +63,9 @@ pub struct State {
     pending: [u8; COUNT],
     found: [Tally; COUNT],
     got: [bool; COUNT],
+    /// A part of the item could not be measured, so its size is only what the other parts hold.
+    partial: [bool; COUNT],
+    offered: Vec<Item>,
     generation: u32,
     sheet: Sheet,
     run: Run,
@@ -81,6 +84,8 @@ impl Default for State {
             pending: [0; COUNT],
             found: [Tally::default(); COUNT],
             got: [false; COUNT],
+            partial: [false; COUNT],
+            offered: Item::offered(),
             generation: 0,
             sheet: Sheet::None,
             run: Run::default(),
@@ -95,6 +100,7 @@ impl Default for State {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Measured(u32, Item, Result<Tally, String>),
+    Remeasure,
     Toggle(Item),
     Review,
     Cancel,
@@ -259,18 +265,17 @@ fn measure_all(state: &mut State, ctx: &Ctx) -> Task<Message> {
     let ready = person_ready(ctx);
     let mut tasks = Vec::new();
     let mut helper = Vec::new();
-    for item in Item::offered() {
+    state.offered = Item::offered();
+    for item in state.offered.clone() {
         let i = slot(item);
         state.pending[i] = parts(item, ready);
         state.found[i] = Tally::default();
         state.got[i] = false;
-        state.sizes[i] = if state.pending[i] == 0 {
-            Size::Unknown
+        state.partial[i] = false;
+        if state.pending[i] == 0 {
+            state.set_measured(item, None);
         } else {
-            Size::Measuring
-        };
-        if !state.can_tick(item) {
-            state.ticked[i] = false;
+            state.sizes[i] = Size::Measuring;
         }
         if has_machine_part(item) {
             machine_measure(item, generation, &mut helper, &mut tasks);
@@ -486,9 +491,12 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
                 return Task::none();
             }
             state.pending[i] -= 1;
-            if let Ok(tally) = result {
-                state.found[i].add(tally);
-                state.got[i] = true;
+            match result {
+                Ok(tally) => {
+                    state.found[i].add(tally);
+                    state.got[i] = true;
+                }
+                Err(_) => state.partial[i] = true,
             }
             if state.pending[i] == 0 {
                 let bytes = state.got[i].then_some(state.found[i].bytes);
@@ -496,6 +504,7 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
             }
             Task::none()
         }
+        Msg::Remeasure => load(state, ctx),
         Msg::Toggle(item) => {
             if matches!(state.sheet, Sheet::None) {
                 state.toggle(item);
@@ -673,19 +682,39 @@ fn size_text(state: &State, ctx: &Ctx, item: Item) -> String {
     if item == Item::UpdateLeftovers {
         return ctx.t("Windows decides");
     }
+    if unmeasured(state, ctx, item) {
+        return ctx.t("Couldn't measure");
+    }
     match state.sizes[slot(item)] {
         Size::Measuring => ctx.t("Measuring…"),
-        Size::Unknown => {
-            let waiting = state.needs_helper(item) && !person_ready(ctx);
-            if state.generation == 0 || state.measuring() || waiting {
-                String::new()
-            } else {
-                ctx.t("Couldn't measure")
-            }
-        }
+        Size::Unknown => String::new(),
         Size::Known(0) => ctx.t("Nothing to remove"),
+        Size::Known(n) if state.partial[slot(item)] => ctx
+            .t("At least {size}")
+            .replace("{size}", &secblitz::space::size_phrase(n)),
         Size::Known(n) => secblitz::space::size_phrase(n),
     }
+}
+
+/// Whether the row has no size to show because measuring failed.
+fn unmeasured(state: &State, ctx: &Ctx, item: Item) -> bool {
+    if item == Item::UpdateLeftovers || state.generation == 0 || state.measuring() {
+        return false;
+    }
+    match state.sizes[slot(item)] {
+        Size::Unknown => !state.needs_helper(item) || person_ready(ctx),
+        Size::Known(0) => state.partial[slot(item)],
+        _ => false,
+    }
+}
+
+fn can_measure_again(state: &State, ctx: &Ctx) -> bool {
+    matches!(state.sheet, Sheet::None)
+        && !state.measuring()
+        && state
+            .offered
+            .iter()
+            .any(|item| unmeasured(state, ctx, *item) || state.partial[slot(*item)])
 }
 
 fn item_row<'a>(state: &State, ctx: &Ctx, item: Item) -> El<'a> {
@@ -791,22 +820,25 @@ pub fn view<'a>(state: &'a State, ctx: &'a Ctx) -> El<'a> {
             None,
         ));
     }
-    rows.extend(
-        Item::offered()
-            .into_iter()
-            .map(|item| item_row(state, ctx, item)),
-    );
+    rows.extend(state.offered.iter().map(|item| item_row(state, ctx, *item)));
     let can = !state.selected().is_empty() && !ctx.busy && matches!(state.sheet, Sheet::None);
-    let button = row![
-        space::horizontal(),
-        widgets::action(
+    let mut button = row![space::horizontal()].spacing(theme::S2);
+    if can_measure_again(state, ctx) {
+        button = button.push(widgets::action(
             p,
-            ButtonKind::Primary,
-            button_label(state, ctx),
-            Some(Icon::Trash),
-            can.then(|| wrap(Msg::Review)),
-        )
-    ];
+            ButtonKind::Secondary,
+            ctx.t("Measure again"),
+            Some(Icon::Refresh),
+            Some(wrap(Msg::Remeasure)),
+        ));
+    }
+    let button = button.push(widgets::action(
+        p,
+        ButtonKind::Primary,
+        button_label(state, ctx),
+        Some(Icon::Trash),
+        can.then(|| wrap(Msg::Review)),
+    ));
     let mut page = column![
         widgets::group(
             p,
@@ -1131,6 +1163,44 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn measuring_again_keeps_the_ticks() {
+        let ctx = test_ctx();
+        let item = if cfg!(windows) {
+            Item::Temp
+        } else {
+            Item::CrashReports
+        };
+        let mut state = State::default();
+        state.set_measured(item, Some(5 << 20));
+        state.toggle(item);
+        let _ = measure_all(&mut state, &ctx);
+        assert!(state.ticked(item));
+        assert_eq!(state.sizes[slot(item)], Size::Measuring);
+    }
+
+    #[test]
+    fn a_part_that_could_not_be_measured_shows_a_lower_bound() {
+        let mut ctx = test_ctx();
+        let mut state = State {
+            generation: 1,
+            ..State::default()
+        };
+        state.pending[slot(Item::Temp)] = 2;
+        let measured = |r| Msg::Measured(1, Item::Temp, r);
+        let tally = Tally {
+            bytes: 40 << 20,
+            files: 3,
+            left_alone: 0,
+        };
+        let _ = update(&mut state, measured(Ok(tally)), &mut ctx);
+        let _ = update(&mut state, measured(Err("failed".into())), &mut ctx);
+        assert_eq!(size_text(&state, &ctx, Item::Temp), "At least 40 MB");
+        assert!(state.can_tick(Item::Temp));
+        state.offered = vec![Item::Temp];
+        assert!(can_measure_again(&state, &ctx));
     }
 
     #[test]

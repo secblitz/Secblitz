@@ -1203,4 +1203,7 @@ pub(super) const ROWS: &[[&str; 6]] = &[
     ["If you tick none, all your add-ons stay on.", "Si no marcas ninguna, todas tus extensiones siguen activadas.", "Si vous n'en cochez aucune, toutes vos extensions restent activées.", "Wenn du keine auswählst, bleiben alle deine Erweiterungen eingeschaltet.", "Se não marcar nenhuma, todas as suas extensões continuam ativadas.", "Se non ne selezioni nessuna, tutte le tue estensioni restano attive."],
     // Merged from i18n-pending (checks, explanations, GUI follow-ups).
     ["This site stays allowed until you remove it from the allowed sites.", "Este sitio seguirá permitido hasta que lo quites de los sitios permitidos.", "Ce site reste autorisé jusqu’à ce que vous le retiriez des sites autorisés.", "Diese Website bleibt erlaubt, bis du sie aus den erlaubten Websites entfernst.", "Este site continua permitido até que você o remova dos sites permitidos.", "Questo sito resta consentito finché non lo rimuovi dai siti consentiti."],
+    // Merged from i18n-pending (checks, explanations, GUI follow-ups).
+    ["At least {size}", "Al menos {size}", "Au moins {size}", "Mindestens {size}", "Pelo menos {size}", "Almeno {size}"],
+    ["Measure again", "Medir de nuevo", "Mesurer à nouveau", "Erneut messen", "Medir novamente", "Misura di nuovo"],
 ];
