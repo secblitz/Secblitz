@@ -286,21 +286,19 @@ fn execute(matches: &ArgMatches, lang: Lang) -> Result<i32> {
     match service_action {
         "start" => {
             service::start()?;
-            writeln!(
-                out,
-                "{}",
-                lang.t(
-                    "Monitoring is running. Check reports separately to verify their freshness."
-                )
-            )?;
+            writeln!(out, "{}", lang.t("Background checks are running."))?;
         }
         "install" => {
             service::install()?;
-            writeln!(out, "{}", lang.t("Installed SecblitzMonitor as LocalService; it has not been started. Binary and reports are retained on uninstall."))?;
+            writeln!(out, "{}", lang.t("Background checks are set up but not turned on yet. Run service start to turn them on."))?;
         }
         "uninstall" => {
             service::uninstall()?;
-            writeln!(out, "{}", lang.t("SecblitzMonitor registration is removed or was already absent. Binary, reports and journals are preserved."))?;
+            writeln!(
+                out,
+                "{}",
+                lang.t("Background checks are removed. Your reports and undo history are kept.")
+            )?;
         }
         "status" => writeln!(out, "{}", service::status_details()?)?,
         _ => unreachable!(),
