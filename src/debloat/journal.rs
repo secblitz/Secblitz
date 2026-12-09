@@ -16,10 +16,6 @@ pub fn load() -> Vec<Batch> {
     default_path().map(|p| load_from(&p)).unwrap_or_default()
 }
 
-pub fn append(batch: &Batch) -> Result<()> {
-    append_to(&default_path()?, batch)
-}
-
 pub fn upsert(batch: &Batch) -> Result<()> {
     upsert_to(&default_path()?, batch)
 }
@@ -62,16 +58,6 @@ pub fn load_from(path: &Path) -> Vec<Batch> {
         crate::damaged::keep(path, false);
     }
     batches
-}
-
-pub fn append_to(path: &Path, batch: &Batch) -> Result<()> {
-    let mut batches = load_from(path);
-    batches.push(batch.clone());
-    if batches.len() > MAX_BATCHES {
-        let extra = batches.len() - MAX_BATCHES;
-        batches.drain(..extra);
-    }
-    write_all(path, &batches)
 }
 
 pub fn upsert_to(path: &Path, batch: &Batch) -> Result<()> {

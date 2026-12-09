@@ -356,12 +356,13 @@ fn journal_round_trip_and_restore_marking() {
         }],
         kept: vec![],
     };
-    journal::append_to(&path, &batch).unwrap();
-    journal::append_to(&path, &batch).unwrap();
-    assert_eq!(
-        journal::load_from(&path),
-        vec![batch.clone(), batch.clone()]
-    );
+    let later = Batch {
+        t: 43,
+        ..batch.clone()
+    };
+    journal::upsert_to(&path, &batch).unwrap();
+    journal::upsert_to(&path, &later).unwrap();
+    assert_eq!(journal::load_from(&path), vec![batch.clone(), later]);
     journal::mark_restored_in(&path, 3).unwrap();
     assert!(journal::load_from(&path)
         .iter()
