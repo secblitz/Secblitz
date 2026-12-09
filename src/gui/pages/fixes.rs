@@ -102,7 +102,9 @@ pub enum Msg {
 
 #[derive(Debug)]
 struct Cached {
-    key: (usize, Lang, usize),
+    /// Held so its address cannot be reused by a later report while cached.
+    report: Arc<Report>,
+    key: (Lang, usize),
     rows: Rows,
 }
 
@@ -753,16 +755,16 @@ fn other_page(
 }
 
 fn ensure(state: &State, ctx: &Ctx, report: &Arc<Report>) {
-    let key = (
-        Arc::as_ptr(report) as usize,
-        ctx.lang,
-        ctx.catalog.available.len(),
-    );
+    let key = (ctx.lang, ctx.catalog.available.len());
     let mut cache = state.cache.borrow_mut();
-    if cache.as_ref().is_some_and(|c| c.key == key) {
+    if cache
+        .as_ref()
+        .is_some_and(|c| c.key == key && Arc::ptr_eq(&c.report, report))
+    {
         return;
     }
     *cache = Some(Cached {
+        report: report.clone(),
         key,
         rows: build(ctx, report),
     });
