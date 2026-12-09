@@ -1698,6 +1698,19 @@ fn security_support_counts_the_days_left_from_what_the_computer_records() {
         "version,codename,series,created,release,eol,eol-lts,eol-elts\n13,Trixie,trixie,2023-06-10,2025-08-09,2028-08-09,2030-06-30,2035-06-30\n",
     );
     assert_eq!(ending(&sim, "2026-10-26").unwrap().0, CheckStatus::Ok);
+    assert_eq!(ending(&sim, "2028-08-10").unwrap().0, CheckStatus::Ok);
+    assert_eq!(
+        ending(&sim, "2030-06-30").unwrap().1,
+        findings::SUPPORT_SOON
+    );
+    assert_eq!(
+        ending(&sim, "2030-07-01").unwrap().1,
+        findings::SUPPORT_ENDED
+    );
+    sim.file(
+        "/usr/share/distro-info/debian.csv",
+        "version,codename,series,created,release,eol,eol-lts\n13,Trixie,trixie,2023-06-10,2025-08-09,2028-08-09,\n",
+    );
     assert_eq!(
         ending(&sim, "2028-08-10").unwrap().1,
         findings::SUPPORT_ENDED

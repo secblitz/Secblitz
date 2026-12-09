@@ -411,16 +411,17 @@ fn day_number(date: &str) -> Option<i64> {
     Some(era * 146_097 + doe - 719_468)
 }
 
-fn csv_end(csv: &str, codename: &str) -> Option<i64> {
+/// The first of `columns` that holds a date in the row for `codename`.
+fn csv_end(csv: &str, codename: &str, columns: &[&str]) -> Option<i64> {
     let mut lines = csv.lines();
     let header: Vec<&str> = lines.next()?.split(',').collect();
     let series = header.iter().position(|h| *h == "series")?;
-    let eol = header.iter().position(|h| *h == "eol")?;
-    lines.find_map(|l| {
-        let cells: Vec<&str> = l.split(',').collect();
-        (cells.get(series) == Some(&codename))
-            .then(|| cells.get(eol).and_then(|c| day_number(c)))
-            .flatten()
+    let row: Vec<&str> = lines
+        .map(|l| l.split(',').collect::<Vec<&str>>())
+        .find(|cells| cells.get(series) == Some(&codename))?;
+    columns.iter().find_map(|column| {
+        let at = header.iter().position(|h| h == column)?;
+        row.get(at).and_then(|c| day_number(c))
     })
 }
 
@@ -432,15 +433,20 @@ fn support_end(cx: &Cx) -> Option<i64> {
         return Some(end);
     }
     let named = |key| field(&release, key).filter(|n| !n.is_empty());
-    let (file, codename) = if let Some(name) = named("UBUNTU_CODENAME") {
-        ("ubuntu.csv", name)
+    // Debian's long term support comes through the same security source with nothing to sign up for, unlike Ubuntu's.
+    let (file, codename, columns): (_, _, &[&str]) = if let Some(name) = named("UBUNTU_CODENAME") {
+        ("ubuntu.csv", name, &["eol"])
     } else if field(&release, "ID") == Some("debian") {
-        ("debian.csv", named("VERSION_CODENAME")?)
+        (
+            "debian.csv",
+            named("VERSION_CODENAME")?,
+            &["eol-lts", "eol"],
+        )
     } else {
         return None;
     };
     let csv = cx.text(&format!("/usr/share/distro-info/{file}")).ok()??;
-    csv_end(&csv, codename)
+    csv_end(&csv, codename, columns)
 }
 
 fn today(cx: &Cx) -> Option<i64> {
