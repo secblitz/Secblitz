@@ -910,16 +910,25 @@ mod imp {
                 Err(e) => match ToolError::of(&e) {
                     Some(ToolError::Offline) => Reply::Offline,
                     Some(ToolError::NotHere) => Reply::Unavailable,
-                    None => Reply::Failed,
+                    None => {
+                        eprintln!("Could not install Bitwarden: {e:#}");
+                        Reply::Failed
+                    }
                 },
             },
             Request::BitwardenStatus => match secblitz::software_install::bitwarden_installed() {
                 Ok(true) => Reply::Done,
-                Err(_) => Reply::Unknown,
+                Err(e) => {
+                    eprintln!("Could not tell whether Bitwarden is installed: {e:#}");
+                    Reply::Unknown
+                }
                 Ok(false) => match secblitz::software_install::bitwarden_installable() {
                     Ok(()) => Reply::NotApplicable,
                     Err(e) if ToolError::of(&e) == Some(ToolError::NotHere) => Reply::Unavailable,
-                    Err(_) => Reply::Unknown,
+                    Err(e) => {
+                        eprintln!("Could not tell whether Bitwarden can be installed: {e:#}");
+                        Reply::Unknown
+                    }
                 },
             },
             Request::BlockSuggestedApps => user_setting(Setting::SuggestedApps, Op::Apply),
