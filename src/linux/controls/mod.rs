@@ -234,6 +234,20 @@ impl<'a> Cx<'a> {
         self.sys.remove(Path::new(path))
     }
 
+    /// Takes Secblitz's own file away, then reads what the other files say; when that read fails, the file is put
+    /// back as it was, so a failed repeat fix never undoes an earlier one.
+    pub fn read_without<T>(&self, path: &str, read: impl FnOnce() -> Result<T>) -> Result<T> {
+        let previous = self.text(path)?;
+        self.remove(path)?;
+        read().inspect_err(|_| {
+            if let Some(text) = &previous {
+                if let Err(e) = self.write_text(path, text, 0o644) {
+                    eprintln!("Could not put {path} back: {e:#}");
+                }
+            }
+        })
+    }
+
     /// The plain file names in a folder, sorted; a missing folder has none.
     pub fn list(&self, dir: &str) -> Vec<String> {
         let Ok(out) = self.sys.run("/usr/bin/ls", &["-1", dir]) else {

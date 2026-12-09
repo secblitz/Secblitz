@@ -115,8 +115,7 @@ fn observe_apt(cx: &Cx) -> Result<Observation> {
 /// Our own drop-in is removed first, so an undo returns to what the other files say; it is written again only when
 /// they do not already give the wanted value.
 fn write_apt(cx: &Cx, days: u32) -> Result<()> {
-    cx.remove(APT_DROPIN)?;
-    let (now, lists) = periodic(cx)?;
+    let (now, lists) = cx.read_without(APT_DROPIN, || periodic(cx))?;
     if now == days {
         return Ok(());
     }

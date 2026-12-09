@@ -585,6 +585,25 @@ fn a_root_login_that_is_allowed_is_closed_and_a_bad_file_is_taken_away_again() {
 }
 
 #[test]
+fn a_repeat_fix_that_cannot_read_the_server_keeps_the_earlier_fix() {
+    let sim = debian();
+    sim.file("/home/sam/.ssh/authorized_keys", "ssh-ed25519 AAAA sam\n");
+    set_file(&sim, "/etc/ssh/sshd_config", |t| {
+        t.replace("#PermitRootLogin prohibit-password", "PermitRootLogin yes")
+    });
+    let mut b = backend(&sim);
+    let fixed = json!({"items": {"password": 0, "root_login": "no"}});
+    b.write("linux.ssh_password", &fixed).unwrap();
+    let written = sim.text("/etc/ssh/sshd_config.d/00-secblitz.conf").unwrap();
+    sim.fail("/usr/sbin/sshd -T");
+    assert!(b.write("linux.ssh_password", &fixed).is_err());
+    assert_eq!(
+        sim.text("/etc/ssh/sshd_config.d/00-secblitz.conf").unwrap(),
+        written
+    );
+}
+
+#[test]
 fn ssh_settings_are_left_alone_when_the_server_is_off_or_missing() {
     let sim = debian();
     sim.unit("ssh.service", "disabled", false);
