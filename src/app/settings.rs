@@ -168,7 +168,12 @@ pub fn save(prefs: &Prefs) -> anyhow::Result<()> {
 fn write_to(path: &Path, prefs: &Prefs) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec_pretty(prefs)?;
     let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, bytes)?;
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
     std::fs::rename(&temp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&temp);
     })?;
