@@ -398,7 +398,21 @@ fn refresh_removed(state: &mut State) {
         state.removed = state.linux_removed.iter().map(|r| (r.index, r.t)).collect();
         return;
     }
-    state.removed = debloat::journal::still_removed(&state.journal, debloat::catalog().len());
+    let installed: BTreeSet<&str> = state.installed.iter().map(|p| p.package.as_str()).collect();
+    state.removed = debloat::journal::still_removed(&state.journal, debloat::catalog().len())
+        .into_iter()
+        .filter(|(index, _)| !installed_again(&state.journal, *index, &installed))
+        .collect();
+}
+
+/// Whether every package removed for `index` is installed again, from the Store or an installer.
+fn installed_again(journal: &[Batch], index: u16, installed: &BTreeSet<&str>) -> bool {
+    let mut packages = journal
+        .iter()
+        .flat_map(|b| b.removed.iter())
+        .filter(|r| r.index == index && !r.restored)
+        .peekable();
+    packages.peek().is_some() && packages.all(|r| installed.contains(r.package.as_str()))
 }
 
 pub fn escape(state: &mut State) {
@@ -729,6 +743,7 @@ fn on_scanned(
         })
         .collect();
     state.scan = Scan::Ready;
+    refresh_removed(state);
     icons
 }
 
@@ -1312,7 +1327,31 @@ mod restore_all_tests {
         let _ = on_restored_offline(&mut state, &mut ctx, 4, Err("failed".into()));
         assert_eq!(state.restoring, Some(2));
         assert!(ctx.busy);
-        assert_eq!(state.batch.as_ref().map(|b| b.failed.clone()), Some(vec![4]));
+        assert_eq!(
+            state.batch.as_ref().map(|b| b.failed.clone()),
+            Some(vec![4])
+        );
+    }
+
+    #[test]
+    fn an_app_installed_again_elsewhere_leaves_the_removed_list() {
+        let removed = |index: u16, package: &str| debloat::Removed {
+            index,
+            package: package.into(),
+            version: "1".into(),
+            restored: false,
+        };
+        let journal = vec![Batch {
+            removed: vec![removed(2, "a"), removed(2, "b"), removed(5, "c")],
+            ..Batch::default()
+        }];
+        let installed: BTreeSet<&str> = ["a", "c"].into_iter().collect();
+        assert!(
+            !installed_again(&journal, 2, &installed),
+            "one part still gone"
+        );
+        assert!(installed_again(&journal, 5, &installed));
+        assert!(!installed_again(&journal, 9, &installed));
     }
 
     #[test]
