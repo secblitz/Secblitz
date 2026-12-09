@@ -11,7 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use windows_service::{
     define_windows_service,
@@ -1152,14 +1152,12 @@ fn service_main(_: Vec<OsString>) {
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            let (bytes, judged) = snapshot?;
-            ensure!(bytes.len() <= REPORT_LIMIT, "Monitor report exceeded limit");
-            report.seek(SeekFrom::Start(0))?;
-            report.set_len(0)?;
-            report.write_all(&bytes)?;
-            report.sync_all()?;
-            if let Some(dir) = &status_dir {
-                update_status(dir, &judged);
+            // One failed scan or write must not end the watch: the next interval tries again.
+            if let Ok((bytes, judged)) = snapshot {
+                let _ = write_report(&mut report, &bytes);
+                if let Some(dir) = &status_dir {
+                    update_status(dir, &judged);
+                }
             }
             let remaining = INTERVAL.saturating_sub(started.elapsed());
             let _ = receiver.recv_timeout(remaining);
@@ -1169,6 +1167,15 @@ fn service_main(_: Vec<OsString>) {
     }));
     let failed = !matches!(outcome, Ok(Ok(())));
     let _ = set_status(&handle, ServiceState::Stopped, 0, failed);
+}
+
+fn write_report(report: &mut File, bytes: &[u8]) -> Result<()> {
+    ensure!(bytes.len() <= REPORT_LIMIT, "Monitor report exceeded limit");
+    report.seek(SeekFrom::Start(0))?;
+    report.set_len(0)?;
+    report.write_all(bytes)?;
+    report.sync_all()?;
+    Ok(())
 }
 
 /// Settings the monitor could judge with the audit's own rule.
@@ -1183,9 +1190,12 @@ fn update_status(dir: &Path, judged: &Judged) {
         return;
     };
     let changed = crate::status::read_changed_from(dir).unwrap_or_default();
-    let merged = app
+    let mut merged = app
         .clone()
         .with_monitor(&judged.unsafe_now, &judged.safe_now, &changed);
+    if !judged.unsafe_now.is_empty() || !judged.safe_now.is_empty() {
+        merged = merged.renewed(crate::status::now());
+    }
     // The app may have saved a newer check while this scan ran.
     if merged != app && crate::status::read_from(dir).as_ref() == Some(&app) {
         let _ = crate::status::write_to(dir, &merged);
@@ -1275,7 +1285,7 @@ fn scan(stop: &AtomicBool) -> Result<(Vec<u8>, Judged)> {
         }
     }
     let mut out = Bounded(Vec::new());
-    let snapshot = json!({"schema":1, "unix_time":SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+    let snapshot = json!({"schema":1, "unix_time":crate::status::now(),
         "incomplete":incomplete, "observations":rows, "findings":findings, "readiness":readiness});
     if serde_json::to_writer(&mut out, &snapshot).is_err() {
         return Ok((b"{\"schema\":1,\"incomplete\":true,\"status\":\"unknown\",\"error\":\"report exceeded 256 KiB\"}".to_vec(), judged));
