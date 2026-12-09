@@ -48,7 +48,7 @@ pub struct Config {
     pub paused_boot: Option<u64>,
     #[serde(default)]
     pub allow: Vec<String>,
-    /// Sites let through for a few minutes. The service drops the ones that ran out.
+    /// Sites let through for a few minutes. The ones that ran out count for nothing and leave the file at the next save.
     #[serde(default)]
     pub allow_once: Vec<AllowOnce>,
 }
