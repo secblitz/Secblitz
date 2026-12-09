@@ -890,6 +890,12 @@ where
 
 const SWITCH_W: f32 = 40.0;
 const SWITCH_H: f32 = 20.0;
+const SWITCH_TARGET_H: f32 = 32.0;
+
+/// A press a little around the switch still counts, so it is easy to hit.
+fn switch_target(b: Rectangle) -> Rectangle {
+    b.expand([(SWITCH_TARGET_H - b.height).max(0.0) / 2.0, theme::S1])
+}
 
 struct SwitchState {
     progress: Track,
@@ -962,7 +968,7 @@ impl Widget<Message, Theme, Renderer> for Switch<'_> {
     ) {
         let st = tree.state.downcast_mut::<SwitchState>();
         let enabled = self.on_toggle.is_some();
-        let over = enabled && cursor.is_over(layout.bounds());
+        let over = enabled && cursor.is_over(switch_target(layout.bounds()));
         if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_))) {
             st.focused = false;
         }
@@ -976,11 +982,17 @@ impl Widget<Message, Theme, Renderer> for Switch<'_> {
                 }
                 shell.capture_event();
             }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if over => {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerPressed { .. })
+                if over =>
+            {
                 st.pressed = true;
                 shell.capture_event();
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if st.pressed => {
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerLifted { .. })
+                if st.pressed =>
+            {
                 st.pressed = false;
                 if over {
                     if let Some(f) = &self.on_toggle {
@@ -989,6 +1001,7 @@ impl Widget<Message, Theme, Renderer> for Switch<'_> {
                 }
                 shell.capture_event();
             }
+            Event::Touch(touch::Event::FingerLost { .. }) => st.pressed = false,
             _ => {}
         }
         let before = (st.hover.goal(), st.grow.goal(), st.progress.goal());
@@ -1610,6 +1623,17 @@ mod tests {
         assert_eq!(seg_key(&named(Named::ArrowRight), 2, 3), SegKey::Move(2));
         assert_eq!(seg_key(&named(Named::ArrowLeft), 1, 3), SegKey::Move(0));
         assert_eq!(seg_key(&named(Named::ArrowLeft), 0, 3), SegKey::Move(0));
+    }
+
+    #[test]
+    fn a_switch_answers_a_little_around_its_track() {
+        let track = Rectangle::new(Point::new(100.0, 50.0), Size::new(SWITCH_W, SWITCH_H));
+        let target = switch_target(track);
+        assert_eq!(target.height, SWITCH_TARGET_H);
+        assert_eq!(target.center(), track.center());
+        assert!(target.width > track.width);
+        let tall = Rectangle::new(Point::ORIGIN, Size::new(SWITCH_W, 40.0));
+        assert_eq!(switch_target(tall).height, 40.0);
     }
 
     #[test]
