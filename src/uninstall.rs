@@ -1,6 +1,5 @@
 //! Removing Secblitz itself, never other apps: the put-back logic behind the hidden
 //! uninstaller commands, which can first undo the changes Secblitz made.
-#![allow(dead_code)] // the GUI part of Remove Secblitz uses the rest
 use crate::i18n::Lang;
 use anyhow::Result;
 use secblitz::debloat::suggested::Undo;
@@ -29,6 +28,7 @@ pub enum LeftReason {
     NotPossible,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub enum Left {
     Setting { title: String, reason: LeftReason },
@@ -40,12 +40,14 @@ pub enum Left {
     HistoryDamaged,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Serialize, Default, Debug)]
 pub struct Summary {
     pub restored: usize,
     pub left: Vec<Left>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Settings,
@@ -131,6 +133,7 @@ pub fn left_reason_from_status(status: &CheckStatus) -> LeftReason {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn fold_settings(results: &[SettingOutcome], summary: &mut Summary) {
     for r in results {
         match &r.status {
@@ -144,6 +147,7 @@ fn fold_settings(results: &[SettingOutcome], summary: &mut Summary) {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn fold_apps(done: &RestoreAll, name: impl Fn(u16) -> String, summary: &mut Summary) {
     summary.restored += done.restored.len();
     summary.left.extend(
@@ -156,6 +160,7 @@ fn fold_apps(done: &RestoreAll, name: impl Fn(u16) -> String, summary: &mut Summ
         .extend(done.failed.iter().map(|i| Left::App { name: name(*i) }));
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn fold_suggested(result: Result<Undo>, legacy_block: bool, summary: &mut Summary) {
     match result {
         Ok(Undo::Restored) => summary.restored += 1,
@@ -165,6 +170,7 @@ fn fold_suggested(result: Result<Undo>, legacy_block: bool, summary: &mut Summar
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn fold_user(results: Vec<(Setting, UserOutcome)>) -> Summary {
     let mut summary = Summary::default();
     for (setting, outcome) in results {
