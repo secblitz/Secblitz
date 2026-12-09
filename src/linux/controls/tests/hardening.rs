@@ -980,6 +980,27 @@ fn an_install_that_would_change_other_software_is_refused_before_anything_runs()
 }
 
 #[test]
+fn a_processor_package_the_sources_do_not_offer_says_where_to_turn_it_on() {
+    let sim = ubuntu_h();
+    sim.file(
+        "/proc/cpuinfo",
+        "processor\t: 0\nvendor_id\t: GenuineIntel\n",
+    );
+    sim.package("amd64-microcode", false, "");
+    sim.set("pkg:intel-microcode", "");
+    let before = snapshot(&sim);
+    let mut b = backend(&sim);
+    let e = b
+        .write(
+            "linux.processor_updates",
+            &json!({"items": {"installed": 1}}),
+        )
+        .unwrap_err();
+    assert_eq!(e.to_string(), h::PACKAGE_NOT_OFFERED);
+    assert_same(&sim, &before);
+}
+
+#[test]
 fn an_offline_install_leaves_nothing_behind() {
     let sim = ubuntu_h();
     sim.package("amd64-microcode", false, "");
