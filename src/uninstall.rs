@@ -283,8 +283,17 @@ pub fn revert_machine(progress: &dyn Fn(Step, bool)) -> Summary {
 #[cfg(windows)]
 pub fn revert_user() -> Summary {
     use secblitz::user_settings::{journal_path, undo_all, SystemRegistry};
-    match journal_path() {
-        Some(path) => fold_user(undo_all(&mut SystemRegistry, &path)),
+    match journal_path().map(|path| undo_all(&mut SystemRegistry, &path)) {
+        Some(Ok(results)) => fold_user(results),
+        Some(Err(e)) => {
+            eprintln!("The record of personal settings could not be read: {e}");
+            Summary {
+                left: vec![Left::Personal {
+                    id: "user-settings",
+                }],
+                ..Summary::default()
+            }
+        }
         None => Summary::default(),
     }
 }
