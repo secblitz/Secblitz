@@ -38,10 +38,12 @@ pub const TIMER_FAILED: &str =
     "Secblitz could not change the background check. Try again in a moment.";
 pub const BUSY: &str = "Secblitz is already looking for updates. Try again in a moment.";
 pub const NOT_PUBLISHED: &str = "No update has been published for your computer yet.";
+pub const STATUS_FAILED: &str =
+    "Secblitz could not look up its update status. Try again in a moment.";
 const CHECK_FAILED: &str = "Update check failed";
 
 /// Every sentence this file can show a person, for the translation tests.
-pub const SENTENCES: [&str; 8] = [
+pub const SENTENCES: [&str; 9] = [
     NOT_ROOT,
     BY_SOFTWARE_APP,
     WRONG_PACKAGE,
@@ -50,6 +52,7 @@ pub const SENTENCES: [&str; 8] = [
     TIMER_FAILED,
     BUSY,
     NOT_PUBLISHED,
+    STATUS_FAILED,
 ];
 
 /// One binary serves both package kinds, so the feed is picked by the kind of system it runs on.

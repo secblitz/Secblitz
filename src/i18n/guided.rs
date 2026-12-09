@@ -1206,4 +1206,6 @@ pub(super) const ROWS: &[[&str; 6]] = &[
     // Merged from i18n-pending (checks, explanations, GUI follow-ups).
     ["At least {size}", "Al menos {size}", "Au moins {size}", "Mindestens {size}", "Pelo menos {size}", "Almeno {size}"],
     ["Measure again", "Medir de nuevo", "Mesurer à nouveau", "Erneut messen", "Medir novamente", "Misura di nuovo"],
+    // Merged from i18n-pending (checks, explanations, GUI follow-ups).
+    ["Secblitz could not look up its update status. Try again in a moment.", "Secblitz no pudo consultar el estado de sus actualizaciones. Inténtalo de nuevo en un momento.", "Secblitz n’a pas pu consulter l’état de ses mises à jour. Réessayez dans un instant.", "Secblitz konnte den Stand seiner Updates nicht abrufen. Versuche es gleich noch einmal.", "O Secblitz não conseguiu consultar o estado das suas atualizações. Tente de novo em instantes.", "Secblitz non è riuscito a controllare lo stato dei suoi aggiornamenti. Riprova tra un momento."],
 ];

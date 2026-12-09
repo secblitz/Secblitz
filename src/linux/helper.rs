@@ -132,16 +132,23 @@ impl Shared {
         )
     }
 
+    fn taken(state: &State, owner: &str) -> bool {
+        state.job.as_ref().is_some_and(|job| {
+            !job.finished
+                .is_some_and(|at| job.owner == owner || at.elapsed() >= ABANDONED_AFTER)
+        })
+    }
+
+    /// Whether `owner` could take the job slot now.
+    fn free(&self, owner: &str) -> bool {
+        !Self::taken(&self.lock(), owner)
+    }
+
     /// Takes the one job slot, or says why it cannot.
     fn start(&self, owner: &str) -> Result<u64, &'static str> {
         let mut state = self.lock();
-        if let Some(job) = &state.job {
-            let abandoned = job
-                .finished
-                .is_some_and(|at| job.owner == owner || at.elapsed() >= ABANDONED_AFTER);
-            if !abandoned {
-                return Err(BUSY);
-            }
+        if Self::taken(&state, owner) {
+            return Err(BUSY);
         }
         state.next_id += 1;
         let id = state.next_id;
@@ -228,10 +235,20 @@ fn remove_self() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn update_reply(result: anyhow::Result<updater::UpdateStatus>) -> Reply {
+/// The sentences the update code writes pass through; anything else goes to the log and the person gets `fallback`.
+fn update_failure(error: &anyhow::Error, fallback: &str) -> Reply {
+    let text = error.to_string();
+    if updater::linux::SENTENCES.contains(&text.as_str()) {
+        return Reply::Failed(text);
+    }
+    eprintln!("An update step failed: {error:#}");
+    Reply::Failed(fallback.to_owned())
+}
+
+fn update_reply(result: anyhow::Result<updater::UpdateStatus>, fallback: &str) -> Reply {
     match result {
         Ok(status) => Reply::Update(status),
-        Err(error) => Reply::Failed(format!("{error:#}")),
+        Err(error) => update_failure(&error, fallback),
     }
 }
 
@@ -264,18 +281,25 @@ fn run_job(shared: &Shared, id: u64, request: Request, open: &Opener, recover: &
             &RealSys, on,
         ) {
             Ok(()) => Reply::Ok,
-            Err(error) => Reply::Failed(format!("{error:#}")),
+            Err(error) => update_failure(&error, updater::linux::TIMER_FAILED),
         })),
-        Request::UpdateStatus => emit(Event::Done(update_reply(updater::linux::status(&RealSys)))),
+        Request::UpdateStatus => emit(Event::Done(update_reply(
+            updater::linux::status(&RealSys),
+            updater::linux::STATUS_FAILED,
+        ))),
         Request::CheckUpdate => {
             // A failed check is written down as the status, so the person sees it the way the timer's would show.
             if let Err(e) = updater::linux::check(&RealSys) {
                 eprintln!("The update check failed: {e:#}");
             }
-            emit(Event::Done(update_reply(updater::linux::status(&RealSys))))
+            emit(Event::Done(update_reply(
+                updater::linux::status(&RealSys),
+                updater::linux::STATUS_FAILED,
+            )))
         }
         Request::InstallUpdate => emit(Event::Done(update_reply(
             updater::linux::install(&RealSys).and_then(|_| updater::linux::status(&RealSys)),
+            updater::linux::START_FAILED,
         ))),
         request if ops::handles(&request) => {
             let now = std::time::SystemTime::now()
@@ -326,6 +350,10 @@ impl Helper {
         let sender = Self::sender(&header)?;
         let request =
             remote::decode_request(&request).map_err(|e| fdo::Error::Failed(format!("{e:#}")))?;
+        // The caller sends a turned-away request again, so a busy helper must answer before the password prompt.
+        if !self.shared.free(&sender) {
+            return Err(fdo::Error::Failed(BUSY.into()));
+        }
         let allowed = self
             .authorizer
             .authorize(connection, &sender, polkit::action_for(&request))
@@ -452,6 +480,33 @@ mod tests {
         assert_eq!(shared.start(":1.2"), Err(BUSY));
         let second = shared.start(":1.1").unwrap();
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn the_slot_is_free_exactly_when_a_job_could_start() {
+        let shared = Shared::new();
+        assert!(shared.free(":1.1"));
+        let id = shared.start(":1.1").unwrap();
+        assert!(!shared.free(":1.1"));
+        assert!(!shared.free(":1.2"));
+        shared.push(id, b"x".to_vec(), true);
+        assert!(shared.free(":1.1"));
+        assert!(!shared.free(":1.2"));
+    }
+
+    #[test]
+    fn update_failures_show_only_sentences_secblitz_wrote() {
+        let known = anyhow::anyhow!(updater::linux::BUSY);
+        assert!(matches!(
+            update_failure(&known, updater::linux::START_FAILED),
+            Reply::Failed(t) if t == updater::linux::BUSY
+        ));
+        let raw =
+            anyhow::anyhow!("Manifest HTTP request failed").context("Cannot open the update lock");
+        assert!(matches!(
+            update_failure(&raw, updater::linux::STATUS_FAILED),
+            Reply::Failed(t) if t == updater::linux::STATUS_FAILED
+        ));
     }
 
     #[test]
