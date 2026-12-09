@@ -570,7 +570,6 @@ pub(super) const ROWS: &[[&str; 2]] = &[
     ["Duplicate backend control", "Controllo duplicato nel motore"],
     ["Backend target differs from compiled target", "Il valore previsto dal motore differisce da quello definito in compilazione"],
     ["Invalid machine identity", "Identità del computer non valida"],
-    ["Journal storage failed; reopen the engine after resolving storage failure", "Salvataggio del registro delle modifiche non riuscito; riaprire il motore dopo aver risolto il problema di archiviazione"],
     ["Another Secblitz operation holds the journal lock", "Un'altra operazione di Secblitz detiene il blocco del registro delle modifiche"],
     ["Journal control is not supported by this backend", "Il controllo presente nel registro delle modifiche non è supportato da questo motore"],
     ["Too many journal transactions", "Troppe transazioni nel registro delle modifiche"],

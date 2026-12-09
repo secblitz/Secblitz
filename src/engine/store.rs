@@ -33,11 +33,7 @@ fn try_lock_briefly(file: &File) -> std::io::Result<()> {
 }
 
 impl Engine {
-    pub(super) fn lock(&self) -> Result<File> {
-        ensure!(
-            !self.storage_failed,
-            "Journal storage failed; reopen the engine after resolving storage failure"
-        );
+    pub(super) fn lock(&mut self) -> Result<File> {
         metadata_safe(&fs::symlink_metadata(&self.dir)?, true)?;
         let path = self.dir.join(LOCK_NAME);
         let file = match fs::symlink_metadata(&path) {
@@ -56,6 +52,12 @@ impl Engine {
         };
         try_lock_briefly(&file).context("Another Secblitz operation holds the journal lock")?;
         same_file(&file, &path)?;
+        // After a failed write, nothing is trusted from memory: the journal is validated
+        // and recovered from disk under the lock, exactly as when the engine is opened.
+        if self.storage_failed {
+            self.load()?;
+            self.storage_failed = false;
+        }
         Ok(file)
     }
 
