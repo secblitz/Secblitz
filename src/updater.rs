@@ -372,8 +372,10 @@ fn key() -> Result<[u8; 32]> {
     let bytes = hex::decode(include_str!("../assets/update-public-key.hex").trim())
         .context("Invalid embedded update public key")?;
     bytes.try_into().map_err(|v: Vec<u8>| {
-        eprintln!("{} bytes", v.len());
-        anyhow::anyhow!("Embedded update public key must be 32 bytes")
+        anyhow::anyhow!(
+            "Embedded update public key must be 32 bytes, not {}",
+            v.len()
+        )
     })
 }
 /// The feed answered 404: nothing has been published there. Reads like any other failed request.
