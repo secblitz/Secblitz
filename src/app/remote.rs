@@ -1,6 +1,6 @@
 //! The typed requests an unprivileged window sends to a helper that holds the
 //! rights, and the helper side that answers them. Windows keeps its own
-//! elevated window; this is the cut the Unix helper will use.
+//! elevated window; on Linux the root helper answers these over the system bus.
 use super::worker::Session;
 use secblitz::engine::recover::{DamageKind, JournalDamaged};
 use secblitz::engine::{ItemChoice, Progress, ProgressStep, Report};
