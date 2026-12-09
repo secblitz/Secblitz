@@ -916,7 +916,7 @@ fn the_history_page_draws_with_no_days_one_day_two_days_and_a_month() {
     let mut app = app();
     app.page = Page::History;
     for entries in sets {
-        drop(app.update(Message::History(history::Msg::Loaded(entries, 0))));
+        drop(app.update(Message::History(history::Msg::Loaded(entries, Some(0)))));
         for lang in [Lang::En, Lang::De] {
             app.ctx.lang = lang;
             lays_out(&mut app, &renderer);

@@ -877,7 +877,7 @@ impl App {
                 if matches!(m, history::Msg::Loaded(..)) {
                     self.flight[WARM_HISTORY] = false;
                 }
-                history::update(&mut self.history, m, &mut self.ctx)
+                history::update(&mut self.history, m)
             }
             Message::Settings(m) => {
                 if matches!(m, settings::Msg::Loaded { .. }) {
