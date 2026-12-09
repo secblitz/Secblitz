@@ -682,7 +682,7 @@ fn on_user_blocked(state: &mut State, ok: bool) {
 }
 
 fn restore_from_store(state: &mut State, ctx: &mut Ctx, index: u16) -> Task<Message> {
-    if state.restoring.is_some() || state.probing || ctx.busy {
+    if state.batch.is_some() || state.restoring.is_some() || state.probing || ctx.busy {
         return Task::none();
     }
     store_restore(state, ctx, index)
@@ -691,6 +691,7 @@ fn restore_from_store(state: &mut State, ctx: &mut Ctx, index: u16) -> Task<Mess
 fn on_store_probed(state: &mut State, ctx: &mut Ctx, index: u16, offline: bool) -> Task<Message> {
     state.probing = false;
     if offline {
+        ctx.busy = false;
         state.offline = Some(index);
         return Task::none();
     }
@@ -753,21 +754,26 @@ fn close_result(state: &mut State) {
 }
 
 fn restore(state: &mut State, ctx: &mut Ctx, index: u16) -> Task<Message> {
-    if state.restoring.is_some() || state.probing || ctx.busy {
+    if state.batch.is_some() || state.restoring.is_some() || state.probing || ctx.busy {
         return Task::none();
     }
     if state.copies.contains(&index) {
-        state.restoring = Some(index);
-        state.restoring_copy = true;
-        state.offline = None;
-        state.now = Instant::now();
-        state.spin = anim::Clock::at(state.now);
-        return Task::perform(
-            blocking(move || debloat::offline::restore_index(index).map_err(|e| format!("{e:#}"))),
-            move |r| wrap(Msg::RestoredOffline(index, r)),
-        );
+        return restore_copy(state, ctx, index);
     }
     store_restore(state, ctx, index)
+}
+
+fn restore_copy(state: &mut State, ctx: &mut Ctx, index: u16) -> Task<Message> {
+    ctx.busy = true;
+    state.restoring = Some(index);
+    state.restoring_copy = true;
+    state.offline = None;
+    state.now = Instant::now();
+    state.spin = anim::Clock::at(state.now);
+    Task::perform(
+        blocking(move || debloat::offline::restore_index(index).map_err(|e| format!("{e:#}"))),
+        move |r| wrap(Msg::RestoredOffline(index, r)),
+    )
 }
 
 /// Apps that Restore all would bring back: every removed app with a saved copy.
@@ -794,7 +800,7 @@ fn restore_all(state: &mut State, ctx: &mut Ctx) -> Task<Message> {
         ..BatchRestore::default()
     });
     state.queue = targets;
-    restore(state, ctx, first)
+    restore_copy(state, ctx, first)
 }
 
 fn on_batch_restored(
@@ -812,7 +818,7 @@ fn on_batch_restored(
         tasks.push(mark_back(state, index));
     }
     if let Some(next) = batch_step(state, index, back) {
-        tasks.push(restore(state, ctx, next));
+        tasks.push(restore_copy(state, ctx, next));
         return Task::batch(tasks);
     }
     let batch = state.batch.take().unwrap_or_default();
@@ -880,6 +886,7 @@ fn on_restored(
     index: u16,
     result: Result<crate::broker::Reply, String>,
 ) -> Task<Message> {
+    ctx.busy = false;
     state.restoring = None;
     state.restoring_copy = false;
     let name = ctx.t(app_of(index).name);
@@ -1026,6 +1033,7 @@ fn store_restore(state: &mut State, ctx: &mut Ctx, index: u16) -> Task<Message> 
     if let Some(note) = store_blocker(ctx.helper) {
         return toast(ctx.t(note), Tone::Bad);
     }
+    ctx.busy = true;
     state.probing = true;
     state.offline = None;
     Task::perform(
@@ -1035,6 +1043,7 @@ fn store_restore(state: &mut State, ctx: &mut Ctx, index: u16) -> Task<Message> 
 }
 
 fn start_store_restore(state: &mut State, ctx: &mut Ctx, index: u16) -> Task<Message> {
+    ctx.busy = true;
     state.restoring = Some(index);
     state.restoring_copy = false;
     state.offline = None;
@@ -1102,6 +1111,7 @@ fn on_restored_offline(
     index: u16,
     result: Result<Restored, String>,
 ) -> Task<Message> {
+    ctx.busy = false;
     state.restoring = None;
     state.restoring_copy = false;
     if state.batch.is_some() {
@@ -1257,6 +1267,52 @@ mod restore_all_tests {
         assert_eq!(batch_step(&mut state, 5, true), None);
         let batch = state.batch.as_ref().unwrap();
         assert_eq!((batch.back, batch.failed.clone()), (2, vec![3]));
+    }
+
+    fn test_ctx() -> Ctx {
+        let (app, _) = crate::gui::App::new(crate::gui::Options {
+            lang: crate::i18n::Lang::En,
+            broker: None,
+            start: None,
+        });
+        app.ctx
+    }
+
+    #[test]
+    fn a_restore_holds_off_other_work_until_it_ends() {
+        let mut ctx = test_ctx();
+        let mut state = State {
+            removed: vec![(3, 0)],
+            copies: [3].into_iter().collect(),
+            selected: [8].into_iter().collect(),
+            ..State::default()
+        };
+        let _ = restore(&mut state, &mut ctx, 3);
+        assert!(ctx.busy);
+        open_review(&mut state, &ctx);
+        assert!(matches!(state.sheet, Sheet::None));
+        let _ = on_restored_offline(&mut state, &mut ctx, 3, Err("failed".into()));
+        assert!(!ctx.busy);
+        assert_eq!(state.restoring, None);
+    }
+
+    #[test]
+    fn restore_all_moves_on_after_an_app_fails() {
+        let mut ctx = test_ctx();
+        let mut state = State {
+            removed: vec![(4, 0), (2, 0), (7, 0)],
+            copies: [2, 4, 7].into_iter().collect(),
+            ..State::default()
+        };
+        let _ = restore_all(&mut state, &mut ctx);
+        assert_eq!(state.restoring, Some(4));
+        assert!(ctx.busy);
+        let _ = restore(&mut state, &mut ctx, 7);
+        assert_eq!(state.restoring, Some(4));
+        let _ = on_restored_offline(&mut state, &mut ctx, 4, Err("failed".into()));
+        assert_eq!(state.restoring, Some(2));
+        assert!(ctx.busy);
+        assert_eq!(state.batch.as_ref().map(|b| b.failed.clone()), Some(vec![4]));
     }
 
     #[test]
