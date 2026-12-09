@@ -37,6 +37,7 @@ const INDENT_PLAIN: f32 = theme::S4 + theme::ICON_ROW + theme::S4;
 pub struct State {
     synced_at: Option<u64>,
     selected: HashSet<String>,
+    offered: HashSet<String>,
     /// Settings Secblitz changed that the person ticked to put back. Never filled for them.
     undo_selected: HashSet<String>,
     flipped_protected: HashSet<Topic>,
@@ -57,6 +58,7 @@ impl Default for State {
         Self {
             synced_at: None,
             selected: HashSet::new(),
+            offered: HashSet::new(),
             undo_selected: HashSet::new(),
             flipped_protected: HashSet::new(),
             open_more: HashSet::new(),
@@ -833,10 +835,23 @@ fn starting_choice(ctx: &Ctx) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn sync(state: &mut State, ctx: &Ctx) {
+/// A new check keeps what the person chose among the fixes still offered, and
+/// adds only the recommended fixes it offers for the first time.
+pub fn sync(state: &mut State, ctx: &Ctx) {
     if state.synced_at != ctx.checked_at || state.synced_at.is_none() {
+        let first = state.synced_at.is_none();
         state.synced_at = ctx.checked_at;
-        state.selected = starting_choice(ctx).into_iter().collect();
+        let offered: HashSet<String> = candidates(ctx).into_iter().collect();
+        if first {
+            state.selected.clear();
+        }
+        state.selected.retain(|id| offered.contains(id));
+        let fresh: Vec<String> = starting_choice(ctx)
+            .into_iter()
+            .filter(|id| first || !state.offered.contains(id))
+            .collect();
+        state.selected.extend(fresh);
+        state.offered = offered;
         let undoable = |id: &String| {
             ctx.report
                 .as_deref()

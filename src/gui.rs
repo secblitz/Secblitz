@@ -1049,6 +1049,7 @@ impl App {
                 self.ctx.report = Some(report.clone());
                 self.ctx.check_error = None;
                 self.ctx.checked_at = Some(now);
+                fixes::sync(&mut self.fixes, &self.ctx);
                 let score = Score::of(report);
                 let entry = (!operation || n > 0).then(|| self.entry(now, kind, &score, n));
                 let cache = match &self.user {

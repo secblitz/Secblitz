@@ -1411,6 +1411,55 @@ fn a_setting_secblitz_fixed_that_is_off_again_is_counted_and_chosen() {
 }
 
 #[test]
+fn a_new_check_keeps_the_fixes_the_person_chose() {
+    let mut app = app();
+    let sync = |app: &mut App| drop(app.update(Message::Fixes(fixes::Msg::Search(String::new()))));
+    let toggle = |app: &mut App, id: &str| {
+        drop(app.update(Message::Fixes(fixes::Msg::Toggle(id.into()))));
+    };
+    all_protected_except(
+        &mut app,
+        &["defender.pua", "net.llmnr", "privacy.advertising_id"],
+    );
+    sync(&mut app);
+    assert_eq!(
+        fixes::selected_ids(&app.fixes),
+        ["defender.pua", "net.llmnr"],
+        "a choice is never picked for the person"
+    );
+    toggle(&mut app, "net.llmnr");
+    toggle(&mut app, "privacy.advertising_id");
+
+    all_protected_except(
+        &mut app,
+        &[
+            "defender.pua",
+            "net.llmnr",
+            "privacy.advertising_id",
+            "defender.script_nis",
+        ],
+    );
+    sync(&mut app);
+    assert_eq!(
+        fixes::selected_ids(&app.fixes),
+        [
+            "defender.pua",
+            "defender.script_nis",
+            "privacy.advertising_id"
+        ],
+        "what was chosen stays chosen, and only a new recommended fix is added"
+    );
+
+    all_protected_except(&mut app, &["net.llmnr", "privacy.advertising_id"]);
+    sync(&mut app);
+    assert_eq!(
+        fixes::selected_ids(&app.fixes),
+        ["privacy.advertising_id"],
+        "fixes no longer offered drop out"
+    );
+}
+
+#[test]
 fn a_topic_counts_only_its_own_chosen_fixes() {
     let mut app = app();
     all_protected_except(&mut app, &["defender.pua", "net.llmnr"]);
