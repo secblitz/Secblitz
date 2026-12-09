@@ -244,7 +244,7 @@ fn notices_of(id: &str) -> secblitz::hardening::Notices {
     )
 }
 
-fn plan_row(ctx: &Ctx, id: &str, with_impact: bool) -> PlanRow {
+fn plan_row(ctx: &Ctx, id: &str) -> PlanRow {
     let notices = notices_of(id);
     let impact = secblitz::advice::control_impact(id);
     let items = ctx
@@ -265,10 +265,10 @@ fn plan_row(ctx: &Ctx, id: &str, with_impact: bool) -> PlanRow {
     PlanRow {
         id: id.to_owned(),
         name: ctx.lang.control(id),
-        line: (with_impact && !lines.is_empty()).then(|| lines.join("\n")),
+        line: (!lines.is_empty()).then(|| lines.join("\n")),
         restart: needs_restart(ctx, id),
-        managed: with_impact && notices.managed,
-        undoable: !with_impact || notices.undoable,
+        managed: notices.managed,
+        undoable: notices.undoable,
     }
 }
 
@@ -308,7 +308,7 @@ pub fn open_fixes(state: &mut State, ids: Vec<String>, ctx: &mut Ctx) -> Task<Me
     if chosen.is_empty() {
         return Task::none();
     }
-    state.plan = chosen.iter().map(|id| plan_row(ctx, id, true)).collect();
+    state.plan = chosen.iter().map(|id| plan_row(ctx, id)).collect();
     state.stage = Stage::Review {
         ids: chosen,
         undo: false,
@@ -381,12 +381,7 @@ pub fn open_undo(state: &mut State, ctx: &mut Ctx) -> Task<Message> {
     state.plan = ctx
         .report
         .as_deref()
-        .map(|r| {
-            r.undo_next
-                .iter()
-                .map(|id| plan_row(ctx, id, false))
-                .collect()
-        })
+        .map(|r| r.undo_next.iter().map(|id| undo_row(ctx, id)).collect())
         .unwrap_or_default();
     state.stage = Stage::Review {
         ids: Vec::new(),
@@ -1136,6 +1131,15 @@ fn review_view<'a>(
             ));
             c = c.push(plan_list(ctx, &state.plan, &restart_label, &state.points));
         }
+        c = c.push(note(
+            p,
+            Icon::AlertTriangle,
+            ctx.t(if state.plan.len() == 1 {
+                "Your computer will be less protected after this. You can fix it again at any time."
+            } else {
+                "Your computer will be less protected after this. You can fix these again at any time."
+            }),
+        ));
         c = c.push(widgets::small(
             p,
             ctx.t("Anything you changed yourself since then is left as it is."),
