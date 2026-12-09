@@ -357,6 +357,7 @@ pub fn view<'a>(state: &'a State, ctx: &'a Ctx) -> Element<'a, Message> {
             Tone::Good,
             &data.points,
             &state.chart,
+            ctx.lang,
             date_fn(ctx.lang),
             CHART_HEIGHT,
         ),

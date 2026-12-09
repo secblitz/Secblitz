@@ -1444,8 +1444,11 @@ fn last_days_group<'a>(state: &'a State, ctx: &'a Ctx, days: &'a [(u64, u64)]) -
             Tone::Brand,
             days,
             &state.chart,
-            day_fn(ctx.lang),
-            count_fn(ctx.lang),
+            widgets::bars::Labels {
+                lang: ctx.lang,
+                date: day_fn(ctx.lang),
+                count: count_fn(ctx.lang),
+            },
             CHART_HEIGHT,
         )
     };
