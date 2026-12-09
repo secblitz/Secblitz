@@ -256,10 +256,10 @@ fn unspecified_for(server: &SocketAddr) -> SocketAddr {
     }
 }
 
-fn random_id() -> u16 {
-    SysRng
-        .try_next_u32()
-        .expect("the system random generator failed") as u16
+/// `None` when the system cannot give a random number. The lookup then fails, since a guessable id would let another
+/// program on the network forge the answer.
+fn random_id() -> Option<u16> {
+    SysRng.try_next_u32().ok().map(|n| n as u16)
 }
 
 /// One UDP exchange with one server: a fresh socket (so a fresh random source
@@ -330,7 +330,7 @@ pub fn forward_checked(
     via: Via,
 ) -> Option<Vec<u8>> {
     for server in upstream {
-        let id = random_id();
+        let id = random_id()?;
         let Some(mut reply) = ask_udp(packet, q, id, server, timeout) else {
             continue;
         };
@@ -389,7 +389,8 @@ fn fit_for(reply: Vec<u8>, packet: &[u8], q: &Query, via: Via) -> Vec<u8> {
 }
 
 fn safe_search_answer(packet: &[u8], q: &Query, target: &str, shared: &Shared) -> Vec<u8> {
-    let ask = dns::build_query(random_id(), target, q.question.qtype);
+    // The id on the wire is drawn again for each server, so this one never leaves the filter.
+    let ask = dns::build_query(0, target, q.question.qtype);
     let found = dns::parse_query(&ask)
         .and_then(|asked| lookup(&ask, &asked, shared, Via::Tcp))
         .and_then(|reply| dns::parse_addresses(&reply, q.question.qtype));
