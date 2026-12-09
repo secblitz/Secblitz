@@ -603,10 +603,7 @@ pub fn write_encrypted_dns(cx: &Cx, want: &Items) -> Result<()> {
     }
     undo_dot_file(cx)?;
     let restart = |cx: &Cx| cx.run_ok(SYSTEMCTL, &["try-restart", RESOLVED_UNIT]);
-    if wanted == "no"
-        && filed_setting(cx, "DNSOverTLS")?.is_none()
-        && running_dot(cx)? != Some(wanted)
-    {
+    if wanted == "no" && running_dot(cx)? != Some(wanted) {
         restart(cx)?;
     }
     if effective_dot(cx)? != Some(wanted) {
