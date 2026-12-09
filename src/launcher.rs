@@ -20,6 +20,57 @@ pub fn message_box(title: &str, text: &str) {
     }
     #[cfg(not(windows))]
     eprintln!("{title}: {text}");
+    #[cfg(target_os = "linux")]
+    desktop_dialog(title, text);
+}
+
+/// The desktop's own message tools, each given the title and the text as single arguments.
+#[cfg(any(target_os = "linux", test))]
+fn dialog_commands(title: &str, text: &str) -> [(&'static str, Vec<String>); 2] {
+    [
+        (
+            "/usr/bin/zenity",
+            vec![
+                "--error".into(),
+                "--no-markup".into(),
+                "--width=420".into(),
+                format!("--title={title}"),
+                format!("--text={text}"),
+            ],
+        ),
+        (
+            "/usr/bin/kdialog",
+            vec![
+                "--title".into(),
+                title.into(),
+                "--error".into(),
+                text.into(),
+            ],
+        ),
+    ]
+}
+
+/// Started from the applications menu there is no terminal to read, so the message also goes to the screen.
+#[cfg(target_os = "linux")]
+fn desktop_dialog(title: &str, text: &str) {
+    use std::process::{Command, Stdio};
+    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return;
+    }
+    for (program, args) in dialog_commands(title, text) {
+        if !std::path::Path::new(program).exists() {
+            continue;
+        }
+        let shown = Command::new(program)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if shown.is_ok() {
+            return;
+        }
+    }
 }
 
 const DAMAGED_HISTORY: &str = "Secblitz's undo history is damaged. Open Home and choose Start fresh. Secblitz keeps a copy of the damaged files.";
@@ -28,12 +79,19 @@ pub const NOT_INSTALLED: &str =
     "Secblitz is not fully installed. Reinstall it from the software app.";
 pub const SESSION_UNUSUAL: &str = "Secblitz cannot start because this sign-in session is not set up the usual way. Sign out, sign back in, then open Secblitz again.";
 
+const UNEXPECTED: &str = "Something unexpected got in the way. Restart your computer and open Secblitz again. If it keeps happening, check for a Secblitz update.";
+
 pub fn friendly_problem(raw: &str) -> &'static str {
+    friendly_problem_on(raw, secblitz::os::Os::CURRENT)
+}
+
+fn friendly_problem_on(raw: &str, os: secblitz::os::Os) -> &'static str {
     for known in [NOT_INSTALLED, SESSION_UNUSUAL] {
         if raw.contains(known) {
             return known;
         }
     }
+    let windows = os == secblitz::os::Os::Windows;
     let r = raw.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| r.contains(n));
     if has(&[
@@ -42,11 +100,19 @@ pub fn friendly_problem(raw: &str) -> &'static str {
         "windows 10/11",
         "64-bit windows",
     ]) {
-        "Secblitz works on Windows 10 and Windows 11 (64-bit) only. Open it on a computer that runs one of them."
+        if windows {
+            "Secblitz works on Windows 10 and Windows 11 (64-bit) only. Open it on a computer that runs one of them."
+        } else {
+            UNEXPECTED
+        }
     } else if has(&["undo history is damaged"]) {
         DAMAGED_HISTORY
     } else if has(&["declined", "cancel"]) {
-        "Secblitz needs your permission to open. Open it again and choose Yes when Windows asks."
+        if windows {
+            "Secblitz needs your permission to open. Open it again and choose Yes when Windows asks."
+        } else {
+            "Secblitz needs your permission to do this. Try again and enter your password when your computer asks."
+        }
     } else if has(&[
         "access is denied",
         "os error 5",
@@ -54,7 +120,11 @@ pub fn friendly_problem(raw: &str) -> &'static str {
         "administrator",
         "elevat",
     ]) {
-        "Windows wouldn't let Secblitz open its files. Sign in with an account that can make changes to this computer, then open Secblitz again."
+        if windows {
+            "Windows wouldn't let Secblitz open its files. Sign in with an account that can make changes to this computer, then open Secblitz again."
+        } else {
+            "Your computer wouldn't let Secblitz open its files. Sign in with an account that can make changes to this computer, then open Secblitz again."
+        }
     } else if has(&["journal lock", "another secblitz", "already running"]) {
         "Secblitz is already busy with another task. Wait a minute, then open it again."
     } else if has(&["no space", "os error 112", "disk full"]) {
@@ -69,14 +139,22 @@ pub fn friendly_problem(raw: &str) -> &'static str {
         "script",
         "backend",
     ]) {
-        "Windows didn't answer in time. Restart your computer, then open Secblitz again."
+        if windows {
+            "Windows didn't answer in time. Restart your computer, then open Secblitz again."
+        } else {
+            "Your computer didn't answer in time. Restart your computer, then open Secblitz again."
+        }
     } else {
-        "Something unexpected got in the way. Restart your computer and open Secblitz again. If it keeps happening, check for a Secblitz update."
+        UNEXPECTED
     }
 }
 
 pub fn friendly_check_problem(raw: &str) -> &'static str {
-    let found = friendly_problem(raw);
+    friendly_check_problem_on(raw, secblitz::os::Os::CURRENT)
+}
+
+fn friendly_check_problem_on(raw: &str, os: secblitz::os::Os) -> &'static str {
+    let found = friendly_problem_on(raw, os);
     if found.starts_with("Secblitz works on Windows 10") || found == DAMAGED_HISTORY {
         found
     } else {
@@ -1380,6 +1458,8 @@ mod tests {
 
     #[test]
     fn known_start_problems_get_a_fix_and_unknown_ones_get_the_general_text() {
+        use secblitz::os::Os;
+        let friendly_problem = |raw| friendly_problem_on(raw, Os::Windows);
         assert!(friendly_problem("The administrator prompt was declined").contains("choose Yes"));
         assert!(friendly_problem("Secblitz requires Windows").contains("Windows 10"));
         let damaged =
@@ -1405,6 +1485,44 @@ mod tests {
     }
 
     #[test]
+    fn the_linux_dialog_gets_the_text_as_one_plain_argument() {
+        let text = "Secblitz couldn't open.\n\n<b>&amp; $(reboot)";
+        for (program, args) in dialog_commands("Secblitz", text) {
+            assert!(program.starts_with("/usr/bin/"));
+            assert!(
+                args.iter().any(|a| a.ends_with(text)),
+                "{program}: {args:?}"
+            );
+        }
+        assert!(dialog_commands("Secblitz", text)[0]
+            .1
+            .contains(&"--no-markup".to_owned()));
+    }
+
+    #[test]
+    fn linux_start_problems_never_mention_windows() {
+        use secblitz::os::Os;
+        for raw in [
+            "Secblitz requires Windows",
+            "The request was declined",
+            "Permission denied (os error 13)",
+            "The helper timed out",
+            "Another Secblitz operation holds the journal lock",
+            "zxq unknown",
+        ] {
+            let text = friendly_problem_on(raw, Os::Linux);
+            assert!(!text.contains("Windows"), "{raw}: {text}");
+            assert!(
+                !friendly_check_problem_on(raw, Os::Linux).contains("Windows"),
+                "{raw}"
+            );
+            for lang in [Lang::Es, Lang::Fr, Lang::De, Lang::Pt, Lang::It] {
+                assert_ne!(lang.t(text), text, "{lang:?}: {text}");
+            }
+        }
+    }
+
+    #[test]
     fn broad_words_do_not_misroute() {
         for raw in [
             "blocked by policy",
@@ -1422,6 +1540,8 @@ mod tests {
 
     #[test]
     fn check_problems_say_to_check_again() {
+        let friendly_check_problem =
+            |raw| friendly_check_problem_on(raw, secblitz::os::Os::Windows);
         let text = friendly_check_problem("The administrator prompt was declined");
         assert!(text.contains("Press Check again") && !text.contains("open"));
         assert!(friendly_check_problem("Secblitz requires Windows").contains("Windows 10"));
