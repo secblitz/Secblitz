@@ -208,7 +208,7 @@ fn run_check(
             evaluate(sys, dir, &feed, key, time, current).map(|(_, outcome)| outcome)
         }),
     };
-    if result.is_err() {
+    if result.is_err() && !release_waiting(sys, dir, current) {
         let _ = record(
             sys,
             dir,
@@ -219,6 +219,18 @@ fn run_check(
         );
     }
     result
+}
+
+/// A newer release found by an earlier check stays on offer when a later check cannot reach the feed.
+fn release_waiting(sys: &dyn Sys, dir: &Path, current: &str) -> bool {
+    let Ok(UpdateStatus {
+        result: UpdateOutcome::Available { version },
+        ..
+    }) = read_status(sys, dir)
+    else {
+        return false;
+    };
+    matches!((stable(&version), stable(current)), (Ok(found), Ok(running)) if found > running)
 }
 
 /// Looks at the signed feed and records the result. Root only; this is what the daily timer runs.
@@ -566,6 +578,31 @@ mod tests {
             ok,
             UpdateOutcome::Available {
                 version: "9.0.0".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_failed_check_keeps_a_newer_release_found_earlier() {
+        let sys = FakeSys::default();
+        let dir = Path::new("/state/Updates");
+        let (feed, key) = signed_feed("9.0.0", ".deb", body());
+        run_check(&sys, dir, Ok(feed), &key, NOW, "1.0.0").unwrap();
+        let offline = || Err(anyhow::anyhow!("Manifest HTTP request failed"));
+        assert!(run_check(&sys, dir, offline(), &key, NOW + 60, "1.0.0").is_err());
+        let saved = read_status(&sys, dir).unwrap();
+        assert_eq!(saved.checked_at, NOW);
+        assert_eq!(
+            saved.result,
+            UpdateOutcome::Available {
+                version: "9.0.0".into()
+            }
+        );
+        assert!(run_check(&sys, dir, offline(), &key, NOW + 60, "9.0.0").is_err());
+        assert_eq!(
+            read_status(&sys, dir).unwrap().result,
+            UpdateOutcome::Failed {
+                reason: CHECK_FAILED.into()
             }
         );
     }
