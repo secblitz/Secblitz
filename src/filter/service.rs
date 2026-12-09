@@ -72,6 +72,8 @@ struct Meta {
     domains: [u64; KINDS],
     lists_updated: Option<u64>,
     refresh_error: Option<ErrorCode>,
+    /// The stored lists could not be put to use. Stays until they can.
+    stored_invalid: bool,
 }
 
 type SharedMeta = Arc<Mutex<Meta>>;
@@ -108,11 +110,9 @@ fn rebuild_from_disk(paths: &Paths, shared: &Shared, meta: &SharedMeta) {
                         .write()
                         .unwrap_or_else(PoisonError::into_inner) = Arc::new(filter);
                     m.state = State::Ready;
-                    if m.refresh_error == Some(ErrorCode::ListInvalid) {
-                        m.refresh_error = None;
-                    }
+                    m.stored_invalid = false;
                 }
-                Err(_) => m.refresh_error = Some(ErrorCode::ListInvalid),
+                Err(_) => m.stored_invalid = true,
             }
         }
     }
@@ -161,11 +161,7 @@ fn refresh(paths: &Paths, shared: &Shared, meta: &SharedMeta) {
     if stored {
         rebuild_from_disk(paths, shared, meta);
     }
-    let mut m = lock(meta);
-    // A broken stored set (ListInvalid from the rebuild) stays reported.
-    if error.is_some() || m.refresh_error != Some(ErrorCode::ListInvalid) {
-        m.refresh_error = error;
-    }
+    lock(meta).refresh_error = error;
 }
 
 struct Background {
@@ -367,9 +363,9 @@ pub fn serve_with(
                 Err(e) => port_in_use = e == BindError::PortInUse,
             }
         }
+        let config_due = config_timer.due();
         // A file that cannot be read for a moment (an antivirus scan) or is damaged keeps the last good settings.
-        let fresh = config_timer
-            .due()
+        let fresh = config_due
             .then(|| config::read_config(&paths.config).ok())
             .flatten();
         if let Some(fresh) = fresh {
@@ -383,7 +379,13 @@ pub fn serve_with(
             let fresh = fresh.without_expired(server::unix_now()).unwrap_or(fresh);
             shared.set_config(fresh);
         }
-        if lists_wanted && download && background.start(true, false) {
+        // On a metered connection the new lists wait, and come as soon as it is not metered any more.
+        if lists_wanted
+            && download
+            && config_due
+            && !adapters::metered()
+            && background.start(true, false)
+        {
             lists_wanted = false;
         }
         let failed = shared.upstream_failed.load(Ordering::Acquire)
@@ -422,6 +424,8 @@ pub fn serve_with(
                 Some(ErrorCode::PortInUse)
             } else if m.refresh_error.is_some() {
                 m.refresh_error
+            } else if m.stored_invalid {
+                Some(ErrorCode::ListInvalid)
             } else if network.is_empty() {
                 Some(ErrorCode::NoUpstream)
             } else {
@@ -657,11 +661,11 @@ mod tests {
         rebuild_from_disk(&p, &shared, &meta);
         fetch::store(&p.lists, "adguard-dns", "<html>oops</html>").unwrap();
         rebuild_from_disk(&p, &shared, &meta);
-        assert_eq!(lock(&meta).refresh_error, Some(ErrorCode::ListInvalid));
+        assert!(lock(&meta).stored_invalid);
         assert!(shared.filter.read().unwrap().ads.blocks("ads.example"));
         fetch::store(&p.lists, "adguard-dns", "||ads.example^\n||b.example^\n").unwrap();
         rebuild_from_disk(&p, &shared, &meta);
-        assert_eq!(lock(&meta).refresh_error, None);
+        assert!(!lock(&meta).stored_invalid);
     }
 
     #[test]
