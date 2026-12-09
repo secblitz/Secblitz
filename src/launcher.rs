@@ -1104,12 +1104,12 @@ mod imp {
             return Reply::Failed;
         };
         let Some(listing) = &remembered[usize::from(capability.to_byte())] else {
-            return Reply::Unavailable;
+            return Reply::Failed;
         };
         match app_access::set_access(&mut app_access::SystemStore, listing, target, tag, allow) {
             Ok(()) => Reply::Done,
-            Err(app_access::SetError::Unknown) => Reply::Unavailable,
-            Err(app_access::SetError::Failed | app_access::SetError::Controlled) => Reply::Failed,
+            Err(app_access::SetError::Controlled) => Reply::Unavailable,
+            Err(app_access::SetError::Unknown | app_access::SetError::Failed) => Reply::Failed,
         }
     }
 
