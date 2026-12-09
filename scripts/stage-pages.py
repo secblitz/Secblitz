@@ -45,6 +45,8 @@ HISTORICAL = (
     "secblitz-1.0.0-windows-arm64-setup.exe",
     "secblitz-1.1.0-windows-x64-setup.exe",
     "secblitz-1.1.0-windows-arm64-setup.exe",
+    "secblitz-1.5.0-windows-x64-setup.exe",
+    "secblitz-1.5.0-windows-arm64-setup.exe",
 )
 
 

@@ -9,6 +9,8 @@ dated version section when a release is prepared (see `docs/RELEASING.md`).
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-09
+
 ### Changed
 - Closing Secblitz while it is making changes now tells you to wait until they are done instead of doing nothing.
 - Secblitz uses less power while idle on Linux and redraws pages with less work in every language.
@@ -29,6 +31,7 @@ dated version section when a release is prepared (see `docs/RELEASING.md`).
 - Checking memory integrity and kernel stack protection is faster because the slow details are read once per check.
 
 ### Fixed
+- Secblitz now uses newer versions of the parts that read update and settings files, which fix recently found weaknesses.
 - Secblitz can be closed again if a background task stopped partway through.
 - The Settings page no longer keeps spinning on Updates and automatic checks if you change the tray icon while the page is still loading.
 - Account settings that could not be checked are checked again when you open Tools again.
