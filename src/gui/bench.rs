@@ -1887,6 +1887,30 @@ fn browser_add_ons_start_unpicked_and_only_the_picked_ones_are_turned_off() {
     drop(app.update(Message::Fix(fixflow::Msg::Cancel)));
     drop(app.update(Message::ReviewFixes(vec![id.into()])));
     assert!(fixflow::addons_waiting(&app.fix), "picks do not carry over");
+
+    drop(app.update(Message::Fix(fixflow::Msg::Cancel)));
+    let report = app.ctx.report.clone().expect("a report");
+    let other = app::flow::candidates(&report, &app.ctx.catalog.available)
+        .into_iter()
+        .find(|c| c != id)
+        .expect("another fix to make");
+    drop(app.update(Message::ReviewFixes(vec![id.into(), other.clone()])));
+    assert!(
+        !fixflow::addons_waiting(&app.fix),
+        "the other fix can go ahead"
+    );
+    drop(app.view());
+    drop(app.update(Message::Fix(fixflow::Msg::Confirm)));
+    drop(app.update(Message::Worker(worker::Event::Preflight {
+        undo: false,
+        result: Ok(()),
+    })));
+    assert_eq!(fixflow::stage_name(&app.fix), "working");
+    assert_eq!(
+        fixflow::plan_ids(&app.fix),
+        vec![other],
+        "with no add-on picked, the add-on step is not listed as work"
+    );
 }
 
 #[test]

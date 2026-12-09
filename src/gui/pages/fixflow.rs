@@ -551,6 +551,9 @@ fn start(state: &mut State, ids: Vec<String>, undo: bool, ctx: &mut Ctx) -> Task
     } else {
         apply_job(state, ids)
     };
+    if !undo && state.addons_picked.is_empty() {
+        state.plan.retain(|r| r.id != ADDONS);
+    }
     state.now = Instant::now();
     state.work = Clock::at(state.now);
     state.since = state.now;
@@ -1029,7 +1032,7 @@ fn plan_list<'a>(
     bounded(p, list.into())
 }
 
-fn addon_picker<'a>(state: &'a State, ctx: &'a Ctx) -> Element<'a, Message> {
+fn addon_picker<'a>(state: &'a State, ctx: &'a Ctx, only: bool) -> Element<'a, Message> {
     let p = ctx.palette;
     let mut list = column![].spacing(theme::S2);
     for addon in &state.addons {
@@ -1057,7 +1060,11 @@ fn addon_picker<'a>(state: &'a State, ctx: &'a Ctx) -> Element<'a, Message> {
     if state.addons_picked.is_empty() {
         c = c.push(widgets::small(
             p,
-            ctx.t("Tick at least one add-on to continue."),
+            ctx.t(if only {
+                "Tick at least one add-on to continue."
+            } else {
+                "If you tick none, all your add-ons stay on."
+            }),
         ));
     }
     c.into()
@@ -1136,7 +1143,7 @@ fn review_view<'a>(
     } else {
         c = c.push(plan_list(ctx, &state.plan, &restart_label, &state.points));
         if !state.addons.is_empty() && ids.iter().any(|id| id == ADDONS) {
-            c = c.push(addon_picker(state, ctx));
+            c = c.push(addon_picker(state, ctx, ids.len() == 1));
         }
         if state.plan.iter().any(|r| r.restart) {
             c = c.push(note(
