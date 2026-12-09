@@ -79,8 +79,6 @@ pub enum Msg {
     SelectAll,
     SelectNone,
     ToggleUndo(String),
-    UndoSelectAll,
-    UndoSelectNone,
     /// Opens the group of protected settings, with the ones Secblitz changed first.
     FocusUndo,
     ShowProtected(Topic),
@@ -871,11 +869,7 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
                 state.selected.insert(id);
             }
         }
-        Msg::SelectAll if !searching(state) => {
-            state.selected = candidates(ctx).into_iter().collect();
-        }
         Msg::SelectAll => state.selected.extend(visible_candidates(state, ctx)),
-        Msg::SelectNone if !searching(state) => state.selected.clear(),
         Msg::SelectNone => {
             for id in visible_candidates(state, ctx) {
                 state.selected.remove(&id);
@@ -884,19 +878,6 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
         Msg::ToggleUndo(id) => {
             if !state.undo_selected.remove(&id) && undoable_ids(state, ctx).contains(&id) {
                 state.undo_selected.insert(id);
-            }
-        }
-        Msg::UndoSelectAll if !searching(state) => {
-            state.undo_selected = undoable_ids(state, ctx).into_iter().collect();
-        }
-        Msg::UndoSelectAll => {
-            let shown = visible_undoable(state, ctx);
-            state.undo_selected.extend(shown);
-        }
-        Msg::UndoSelectNone if !searching(state) => state.undo_selected.clear(),
-        Msg::UndoSelectNone => {
-            for id in visible_undoable(state, ctx) {
-                state.undo_selected.remove(&id);
             }
         }
         Msg::FocusUndo => {
@@ -913,11 +894,11 @@ pub fn update(state: &mut State, msg: Msg, ctx: &mut Ctx) -> Task<Message> {
             }
         }
         Msg::UndoSelectTopic(topic) => {
-            let ids = topic_undoable(state, ctx, topic);
+            let ids = visible_undoable(state, ctx, Some(topic));
             state.undo_selected.extend(ids);
         }
         Msg::UndoSelectNoneTopic(topic) => {
-            for id in topic_undoable(state, ctx, topic) {
+            for id in visible_undoable(state, ctx, Some(topic)) {
                 state.undo_selected.remove(&id);
             }
         }
@@ -983,8 +964,8 @@ fn undoable_ids(state: &State, ctx: &Ctx) -> Vec<String> {
         .collect()
 }
 
-/// The same, limited to the rows that match the search.
-fn visible_undoable(state: &State, ctx: &Ctx) -> Vec<String> {
+/// The same, limited to the rows that match the search, in one topic or in all of them.
+fn visible_undoable(state: &State, ctx: &Ctx, topic: Option<Topic>) -> Vec<String> {
     let Some(report) = ctx.report.as_ref() else {
         return Vec::new();
     };
@@ -994,7 +975,7 @@ fn visible_undoable(state: &State, ctx: &Ctx) -> Vec<String> {
     rows.shown(&Query::new(&state.search))
         .protected
         .iter()
-        .filter(|r| r.undoable)
+        .filter(|r| r.undoable && topic.is_none_or(|t| r.topic == t))
         .map(|r| r.id.clone())
         .collect()
 }
@@ -1044,17 +1025,6 @@ fn topic_candidates(state: &State, ctx: &Ctx, topic: Topic) -> Vec<String> {
     .unwrap_or_default()
 }
 
-fn topic_undoable(state: &State, ctx: &Ctx, topic: Topic) -> Vec<String> {
-    with_rows(state, ctx, |rows| {
-        rows.protected
-            .iter()
-            .filter(|r| r.undoable && r.topic == topic)
-            .map(|r| r.id.clone())
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
 fn switched_back_ids(state: &State, ctx: &Ctx) -> Vec<String> {
     with_rows(state, ctx, Rows::switched_back).unwrap_or_default()
 }
@@ -1075,7 +1045,7 @@ pub fn undo_selected_ids(state: &State) -> Vec<String> {
 
 #[cfg(test)]
 pub fn shown_undoable(state: &State, ctx: &Ctx) -> Vec<String> {
-    visible_undoable(state, ctx)
+    visible_undoable(state, ctx, None)
 }
 
 #[cfg(test)]
@@ -2356,21 +2326,13 @@ fn protected_group<'a>(
             (
                 Icon::X,
                 ctx.t("Select none"),
-                Message::Fixes(if narrowed {
-                    Msg::UndoSelectNone
-                } else {
-                    Msg::UndoSelectNoneTopic(topic)
-                }),
+                Message::Fixes(Msg::UndoSelectNoneTopic(topic)),
             )
         } else {
             (
                 Icon::Check,
                 ctx.t("Select all"),
-                Message::Fixes(if narrowed {
-                    Msg::UndoSelectAll
-                } else {
-                    Msg::UndoSelectTopic(topic)
-                }),
+                Message::Fixes(Msg::UndoSelectTopic(topic)),
             )
         };
         row![

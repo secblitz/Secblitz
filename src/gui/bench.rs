@@ -354,27 +354,46 @@ fn settings_secblitz_changed_come_first_and_nothing_starts_chosen() {
 #[test]
 fn a_chosen_selection_acts_on_the_rows_shown_and_is_pruned_by_a_new_check() {
     let (mut app, ids) = app_with_undoable(3);
-    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectAll)));
+    let mut topics: Vec<Topic> = Vec::new();
+    for t in ids.iter().map(|id| Topic::of(id)) {
+        if !topics.contains(&t) {
+            topics.push(t);
+        }
+    }
+    let every_topic = |app: &mut App, all: bool| {
+        for t in &topics {
+            drop(app.update(Message::Fixes(if all {
+                fixes::Msg::UndoSelectTopic(*t)
+            } else {
+                fixes::Msg::UndoSelectNoneTopic(*t)
+            })));
+        }
+    };
+    every_topic(&mut app, true);
     assert_eq!(fixes::undo_selected_ids(&app.fixes).len(), 3);
-    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectNone)));
+    every_topic(&mut app, false);
     assert!(fixes::undo_selected_ids(&app.fixes).is_empty());
 
+    let topic = Topic::of(&ids[0]);
     type_into_protection(&mut app, &ids[0]);
-    let shown = fixes::shown_undoable(&app.fixes, &app.ctx);
+    let shown: Vec<String> = fixes::shown_undoable(&app.fixes, &app.ctx)
+        .into_iter()
+        .filter(|id| Topic::of(id) == topic)
+        .collect();
     assert!(shown.contains(&ids[0]) && shown.len() < 3, "{shown:?}");
-    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectAll)));
+    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectTopic(topic))));
     let mut want = shown.clone();
     want.sort();
     assert_eq!(
         fixes::undo_selected_ids(&app.fixes),
         want,
-        "only what the search shows"
+        "only what the search shows in that topic"
     );
     type_into_protection(&mut app, "");
-    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectAll)));
+    every_topic(&mut app, true);
     assert_eq!(fixes::undo_selected_ids(&app.fixes).len(), 3);
     type_into_protection(&mut app, &ids[0]);
-    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectNone)));
+    drop(app.update(Message::Fixes(fixes::Msg::UndoSelectNoneTopic(topic))));
     let left = fixes::undo_selected_ids(&app.fixes);
     assert!(
         !left.contains(&ids[0]) && left.len() == 3 - shown.len(),
