@@ -17,13 +17,18 @@ pub enum Role {
 }
 
 impl Role {
+    /// The list of what Windows itself reports has nothing to block on Linux.
+    pub fn used_here(self) -> bool {
+        self != Role::WindowsTracking || cfg!(not(target_os = "linux"))
+    }
+
     pub fn wanted(self, config: &Config) -> bool {
         match self {
             Role::Adult => config.adult,
             Role::Gambling => config.gambling,
             Role::Scam => config.scam,
             Role::Popups => config.popups,
-            _ => true,
+            other => other.used_here(),
         }
     }
 }
@@ -200,6 +205,16 @@ pub const NEVER_BLOCK: &[&str] = &[
     "ocsp.msocsp.com",
     "oneocsp.microsoft.com",
     "time.windows.com",
+    // Linux updates, and the checks that tell the desktop it is online.
+    "archive.ubuntu.com",
+    "security.ubuntu.com",
+    "ports.ubuntu.com",
+    "connectivity-check.ubuntu.com",
+    "deb.debian.org",
+    "security.debian.org",
+    "fedoraproject.org",
+    "nmcheck.gnome.org",
+    "dl.flathub.org",
     "secblitz.lol",
     "beacons.lol",
     // A list that blocked where the lists come from would stop every later update.
@@ -678,6 +693,16 @@ mod tests {
             .map(|s| s.id)
             .collect();
         assert_eq!(ids, ["hagezi-fake", "hagezi-popupads"]);
+    }
+
+    #[test]
+    fn the_windows_tracker_list_is_left_out_only_on_linux() {
+        let off = Config::default();
+        assert_eq!(
+            Role::WindowsTracking.wanted(&off),
+            cfg!(not(target_os = "linux"))
+        );
+        assert!(Role::Dns.used_here() && Role::Threats.used_here());
     }
 
     #[test]

@@ -81,7 +81,7 @@ pub fn stored_at(lists_dir: &Path, id: &str) -> Option<u64> {
 
 pub fn load_all(lists_dir: &Path) -> BTreeMap<&'static str, String> {
     let mut out = BTreeMap::new();
-    for source in &SOURCES {
+    for source in SOURCES.iter().filter(|s| s.role.used_here()) {
         let Ok(file) = fs::File::open(file_for(lists_dir, source.id)) else {
             continue;
         };
