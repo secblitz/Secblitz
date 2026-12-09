@@ -168,15 +168,22 @@ impl Engine {
         report: &mut Report,
         callback: &mut impl FnMut(Progress<'_>),
     ) -> Result<()> {
-        if !tx.reverting {
+        // A batch left reverting blocks every later fix, so a complete batch with a setting
+        // that cannot be put back is undone one setting at a time and stays complete.
+        let intent = if tx.reverting {
+            Intent::BeforeGate
+        } else if tx.sealed && !self.undo_blockers(tx)?.is_empty() {
+            Intent::AfterGate
+        } else {
             self.append(tx, Record::Reverting)?;
             tx.reverting = true;
-        }
+            Intent::BeforeGate
+        };
         for i in (0..tx.entries.len()).rev() {
             if tx.entries[i].state == State::Restored {
                 continue;
             }
-            let result = self.restore_entry(tx, i, Intent::BeforeGate, callback)?;
+            let result = self.restore_entry(tx, i, intent, callback)?;
             report.push(result, callback);
         }
         if tx.entries.iter().all(|e| e.state == State::Restored) {

@@ -2142,13 +2142,14 @@ fn gate_rejection_does_not_poison_journal_and_recovery_never_bypasses_it() {
     assert!(skipped
         .findings
         .iter()
-        .any(|f| f.status == CheckStatus::Pending));
+        .any(|f| f.status == CheckStatus::Info));
     assert_eq!(state.borrow().writes.len(), 1);
     drop(e);
     let mut e = reopen(&dir, &state, &[FIREWALL]);
+    assert!(!e.load().unwrap()[0].incomplete());
     assert_eq!(
         e.apply(|_| {}).unwrap().results[0].status,
-        CheckStatus::Pending
+        CheckStatus::Unchanged
     );
     assert_eq!(e.load().unwrap()[0].entries[0].before, json!("Allow"));
     state.borrow_mut().blocked = false;

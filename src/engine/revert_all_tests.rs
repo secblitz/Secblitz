@@ -49,6 +49,35 @@ mod revert_all {
     }
 
     #[test]
+    fn undo_that_meets_a_changed_setting_still_allows_later_fixes() {
+        let (_dir, state, mut e) = three_controls();
+        e.apply_selected(&[X.into(), Y.into()], |_| {}).unwrap();
+        set(&state, Y, json!("NotConfigured"));
+        let report = e.revert(|_| {}).unwrap();
+        let statuses: Vec<_> = report
+            .results
+            .iter()
+            .map(|r| (r.id.as_str(), r.status.as_str()))
+            .collect();
+        assert_eq!(statuses, vec![(Y, "conflict"), (X, "restored")]);
+        assert!(e
+            .load()
+            .unwrap()
+            .last()
+            .is_some_and(|tx| tx.sealed && !tx.reverting && !tx.reverted));
+        e.can_change(false).unwrap();
+        let applied = e.apply_selected(&[Z.into()], |_| {}).unwrap();
+        assert_eq!(applied.results[0].status, CheckStatus::Applied);
+        set(&state, Y, json!("Allow"));
+        e.revert(|_| {}).unwrap();
+        e.revert(|_| {}).unwrap();
+        assert!(e.load().unwrap().iter().all(|t| t.reverted));
+        for id in [X, Y, Z] {
+            assert_eq!(state.borrow().values[id], json!("Allow"));
+        }
+    }
+
+    #[test]
     fn revert_all_continues_past_conflict() {
         let (_dir, state, mut e) = three_controls();
         apply_one(&mut e, X);
