@@ -30,14 +30,28 @@ pub struct Entry {
     pub n: usize,
 }
 
+/// Lines are recorded both from the window and from its background writer.
+static RECORDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Append one line and keep only the newest `MAX_LINES`. The file is replaced
 /// atomically (temp file in the same folder, then rename), so a crash never
-/// leaves a half-written log.
+/// leaves a half-written log. A log that cannot be read right now is left as it is.
 pub fn record(dir: &Path, entry: &Entry) -> anyhow::Result<()> {
+    let _recording = RECORDING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     std::fs::create_dir_all(dir)?;
     let path = dir.join(FILE);
-    let mut lines: Vec<String> = std::fs::read_to_string(&path)
-        .unwrap_or_default()
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            secblitz::damaged::keep(&path, false);
+            String::new()
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let mut lines: Vec<String> = text
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(str::to_owned)
@@ -224,6 +238,20 @@ mod tests {
             vec![e(10, Kind::Check, 3, 5, 0), e(20, Kind::Fix, 5, 5, 2)]
         );
         assert!(!dir.path().join("checks.jsonl.tmp").exists());
+    }
+
+    #[test]
+    fn records_made_at_the_same_moment_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let dir = dir.path();
+                s.spawn(move || record(dir, &e(t, Kind::Check, 1, 2, 0)).unwrap());
+            }
+        });
+        let mut times: Vec<u64> = load(dir.path()).iter().map(|entry| entry.t).collect();
+        times.sort_unstable();
+        assert_eq!(times, (0..8).collect::<Vec<_>>());
     }
 
     #[test]
