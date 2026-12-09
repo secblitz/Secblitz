@@ -27,6 +27,9 @@ mod linux_web;
 mod maintenance;
 mod results;
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
     En,
@@ -78,11 +81,11 @@ impl Lang {
         }
     }
     pub fn t(self, source: &str) -> String {
-        if let Some(row) = maintenance_rows().find(|row| row[0] == source) {
+        if let Some(row) = maintenance_index().get(source) {
             return row[self as usize].to_owned();
         }
-        text_rows()
-            .find(|row| row[0] == source)
+        text_index()
+            .get(source)
             .map_or_else(|| source.to_owned(), |row| self.translation(row).to_owned())
     }
     #[cfg_attr(not(test), allow(dead_code))]
@@ -134,10 +137,7 @@ impl Lang {
 
     fn translation(self, row: &[&'static str; 5]) -> &'static str {
         if self == Self::It {
-            italian::ROWS
-                .iter()
-                .find(|entry| entry[0] == row[0])
-                .map_or(row[0], |entry| entry[1])
+            italian_index().get(row[0]).copied().unwrap_or(row[0])
         } else {
             row[self as usize]
         }
@@ -184,6 +184,32 @@ fn maintenance_rows() -> impl Iterator<Item = &'static [&'static str; 6]> + Clon
 
 fn text_rows() -> impl Iterator<Item = &'static [&'static str; 5]> + Clone {
     TEXT_PARTS.iter().flat_map(|part| part.iter())
+}
+
+type Index<T> = HashMap<&'static str, T>;
+
+/// Rows by English source, built once: the screen looks up hundreds of texts on every redraw.
+fn index<T>(rows: impl Iterator<Item = (&'static str, T)>) -> Index<T> {
+    let mut index = HashMap::new();
+    for (key, row) in rows {
+        index.entry(key).or_insert(row);
+    }
+    index
+}
+
+fn maintenance_index() -> &'static Index<&'static [&'static str; 6]> {
+    static INDEX: OnceLock<Index<&'static [&'static str; 6]>> = OnceLock::new();
+    INDEX.get_or_init(|| index(maintenance_rows().map(|row| (row[0], row))))
+}
+
+fn text_index() -> &'static Index<&'static [&'static str; 5]> {
+    static INDEX: OnceLock<Index<&'static [&'static str; 5]>> = OnceLock::new();
+    INDEX.get_or_init(|| index(text_rows().map(|row| (row[0], row))))
+}
+
+fn italian_index() -> &'static Index<&'static str> {
+    static INDEX: OnceLock<Index<&'static str>> = OnceLock::new();
+    INDEX.get_or_init(|| index(italian::ROWS.iter().map(|[key, it]| (*key, *it))))
 }
 
 #[cfg(test)]
