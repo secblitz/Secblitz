@@ -152,6 +152,22 @@ pub fn servfail_reply(query: &[u8], q: &Query) -> Vec<u8> {
     reply(query, q, 2, 0)
 }
 
+/// A bare answer to a query this filter cannot read: "not supported" for a kind of query other than a plain one, else
+/// "malformed". The asker hears back at once instead of waiting for a reply that never comes. Nothing that is not a
+/// query, and nothing shorter than a header, is answered.
+pub fn unreadable_reply(packet: &[u8]) -> Option<Vec<u8>> {
+    let header = packet.get(..12)?;
+    let flags = be16(header, 2);
+    if flags & 0x8000 != 0 {
+        return None;
+    }
+    let rcode = if (flags >> 11) & 0xF != 0 { 4 } else { 1 };
+    let mut out = header[..2].to_vec();
+    out.extend_from_slice(&(0x8000 | (flags & 0x7900) | 0x0080 | rcode).to_be_bytes());
+    out.extend_from_slice(&[0; 8]);
+    Some(out)
+}
+
 pub fn build_query(id: u16, name: &str, qtype: u16) -> Vec<u8> {
     let mut out = Vec::with_capacity(18 + name.len());
     out.extend_from_slice(&id.to_be_bytes());
@@ -698,6 +714,29 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_query_gets_a_bare_error_answer() {
+        let odd = build_query(0x1234, "caf\u{e9}.example", TYPE_A);
+        assert!(parse_query(&odd).is_none());
+        let reply = unreadable_reply(&odd).unwrap();
+        assert_eq!(reply.len(), 12);
+        assert_eq!(&reply[..2], &[0x12, 0x34]);
+        assert_eq!(be16(&reply, 2), 0x8000 | 0x0100 | 0x0080 | 1);
+        assert_eq!(&reply[4..], &[0; 8]);
+
+        let mut notify = build_query(7, "example.com", TYPE_A);
+        notify[2] |= 4 << 3;
+        assert_eq!(
+            be16(&unreadable_reply(&notify).unwrap(), 2) & 0x780F,
+            (4 << 11) | 4
+        );
+
+        let mut answer = build_query(7, "example.com", TYPE_A);
+        answer[2] |= 0x80;
+        assert!(unreadable_reply(&answer).is_none());
+        assert!(unreadable_reply(&[0; 11]).is_none());
+    }
+
+    #[test]
     fn parse_never_panics() {
         let mut rng = StdRng::seed_from_u64(0x5ec0_b117);
         for _ in 0..10_000 {
@@ -724,6 +763,7 @@ mod tests {
             let _ = reply_matches(&p, 0, &q);
             let _ = truncated(&p);
             let _ = with_id(&p, 1);
+            let _ = unreadable_reply(&p);
         }
     }
 }

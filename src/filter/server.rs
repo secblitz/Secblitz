@@ -403,7 +403,9 @@ fn safe_search_answer(packet: &[u8], q: &Query, target: &str, shared: &Shared) -
 }
 
 fn answer(packet: &[u8], shared: &Shared, via: Via) -> Option<Vec<u8>> {
-    let (q, action) = decide(packet, shared, unix_now())?;
+    let Some((q, action)) = decide(packet, shared, unix_now()) else {
+        return dns::unreadable_reply(packet);
+    };
     Some(match action {
         Action::Reply(reply) => reply,
         Action::SafeSearch(target) => safe_search_answer(packet, &q, target, shared),
@@ -818,6 +820,18 @@ mod tests {
             decide(&packet, &shared, 2000),
             Some((_, Action::Reply(_)))
         ));
+    }
+
+    #[test]
+    fn a_query_that_cannot_be_read_is_answered_at_once() {
+        let shared = Shared::new(Filter::empty(), ads_on(), vec![]);
+        let reply = answer(
+            &dns::build_query(9, "caf\u{e9}.example", dns::TYPE_A),
+            &shared,
+            Via::Udp,
+        )
+        .unwrap();
+        assert_eq!((reply.len(), reply[3] & 0xF), (12, 1));
     }
 
     #[test]
